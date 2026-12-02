@@ -1,0 +1,12 @@
+{
+  "plan": "tomo_flyscan",
+  "args": [
+    {
+      "$record": "my_beamline.plans.FlyscanSetup",
+      "rotation": {"$device": "sample_stage.rotation"},
+      "detectors": [{"$device": "det1"}, {"$device": "det3"}],
+      "exposure": 0.02
+    }
+  ],
+  "kwargs": {"num_projections": 900}
+}

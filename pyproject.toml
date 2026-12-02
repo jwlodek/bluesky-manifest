@@ -1,17 +1,58 @@
+[build-system]
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
+
 [project]
 name = "bluesky-manifest"
-version = "0.1.0"
-description = "Add your description here"
+dynamic = ["version"]
+description = "Describe bluesky plans and ophyd/ophyd-async devices as a JSON/YAML catalog for clients"
 readme = "README.md"
 authors = [
     { name = "Jakub Wlodek", email = "jwlodek@bnl.gov" }
 ]
-requires-python = ">=3.13"
-dependencies = []
+requires-python = ">=3.11"
+dependencies = [
+    "annotated-types",
+    "bluesky",
+    "ophyd-async",
+    "docstring-parser",
+    "numpy",
+    "pyyaml",
+]
 
-[project.scripts]
-bluesky-manifest = "bluesky_manifest:main"
+[project.optional-dependencies]
+examples = ["ophyd-async[sim]"]
 
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+[dependency-groups]
+dev = [
+    "jsonschema",
+    "ophyd-async[sim]",
+    "pytest",
+    "pytest-asyncio",
+    "ruff",
+]
+
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/bluesky_manifest/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bluesky_manifest"]
+
+[tool.pytest.ini_options]
+addopts = "--tb=native -vv --strict-markers"
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 88
+src = ["src", "tests", "examples"]
+lint.select = ["B", "C4", "E", "F", "I", "N", "UP", "W"]
+lint.ignore = ["B901"]  # Return in a generator is needed for plans
+
+[tool.ruff.lint.pep8-naming]
+extend-ignore-names = ["RE"]

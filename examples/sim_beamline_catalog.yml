@@ -1,0 +1,1417 @@
+schema_version: 1
+revision: 1
+plans:
+  count_detectors:
+    name: count_detectors
+    module: bluesky_manifest.examples.sim_beamline
+    description: Take a number of readings from some detectors.
+    parameters:
+    - name: detectors
+      kind: positional_or_keyword
+      type:
+        kind: sequence
+        items:
+          kind: device
+          protocols:
+          - Readable
+      required: true
+      description: The detectors to read.
+    - name: num
+      kind: positional_or_keyword
+      type:
+        kind: integer
+        minimum: 1
+      required: false
+      default: 1
+      description: How many readings to take.
+    - name: delay
+      kind: positional_or_keyword
+      type:
+        kind: number
+        units: s
+        minimum: 0
+      required: false
+      default: 0.0
+      description: Time between readings.
+  grid_scan:
+    name: grid_scan
+    module: bluesky_manifest.examples.sim_beamline
+    description: Raster a stage over a square grid centered on the current position.
+    parameters:
+    - name: setup
+      kind: positional_or_keyword
+      type:
+        kind: record
+        name: bluesky_manifest.examples.sim_beamline.GridSetup
+        fields:
+        - name: stage
+          type:
+            kind: device
+            classes:
+            - ophyd_async.sim._stage.SimStage
+          required: true
+          description: The stage to scan.
+        - name: detectors
+          type:
+            kind: sequence
+            items:
+              kind: device
+              protocols:
+              - Readable
+          required: true
+          description: What to read at each point.
+        - name: step
+          type:
+            kind: number
+            units: mm
+            exclusive_minimum: 0
+          required: false
+          default: 0.5
+          description: Grid spacing.
+        description: A 2D grid over a sample stage.
+      required: true
+      description: Stage, detectors and grid spacing.
+    - name: half_width
+      kind: positional_or_keyword
+      type:
+        kind: number
+        units: mm
+      required: false
+      default: 2.0
+      description: Half the width of the grid.
+  line_scan:
+    name: line_scan
+    module: bluesky_manifest.examples.sim_beamline
+    description: Step a motor between two positions and read detectors at each point.
+    parameters:
+    - name: detectors
+      kind: positional_or_keyword
+      type:
+        kind: sequence
+        items:
+          kind: device
+          protocols:
+          - Readable
+      required: true
+      description: The detectors to read.
+    - name: motor
+      kind: positional_or_keyword
+      type:
+        kind: device
+        protocols:
+        - Movable
+      required: true
+      description: The motor to step.
+    - name: start
+      kind: positional_or_keyword
+      type:
+        kind: number
+        units: mm
+      required: true
+      description: First position.
+    - name: stop
+      kind: positional_or_keyword
+      type:
+        kind: number
+        units: mm
+      required: true
+      description: Last position.
+    - name: num
+      kind: positional_or_keyword
+      type:
+        kind: integer
+        minimum: 2
+        maximum: 1000
+      required: false
+      default: 11
+      description: Number of points, including both ends.
+    - name: shutter
+      kind: keyword_only
+      type:
+        kind: enum
+        name: bluesky_manifest.examples.sim_beamline.ShutterMode
+        choices:
+        - value: Open
+        - value: Closed
+        - value: Auto
+      required: false
+      default: Auto
+      description: How to drive the shutter.
+  set_exposure:
+    name: set_exposure
+    module: bluesky_manifest.examples.sim_beamline
+    description: Set the acquire time of a point detector.
+    parameters:
+    - name: detector
+      kind: positional_or_keyword
+      type:
+        kind: device
+        classes:
+        - ophyd_async.sim._point_detector.SimPointDetector
+      required: true
+      description: The detector to configure.
+    - name: exposure
+      kind: positional_or_keyword
+      type:
+        kind: number
+        units: s
+        exclusive_minimum: 0
+      required: false
+      default: 0.1
+      description: The new acquire time.
+    - name: unit_hint
+      kind: positional_or_keyword
+      type:
+        kind: literal
+        values:
+        - s
+        - ms
+      required: false
+      default: s
+      description: Units ``exposure`` is given in.
+---
+schema_version: 1
+revision: 1
+devices:
+  blob:
+    classes:
+    - ophyd_async.sim._blob_detector.SimBlobDetector
+    - ophyd_async.core._detector.StandardDetector
+    - ophyd_async.core._device.Device
+    - bluesky.protocols.Stageable
+    - ophyd_async.core._protocol.AsyncConfigurable
+    - ophyd_async.core._protocol.AsyncReadable
+    - bluesky.protocols.Triggerable
+    - bluesky.protocols.Preparable
+    - bluesky.protocols.Flyable
+    - bluesky.protocols.Collectable
+    - bluesky.protocols.WritesStreamAssets
+    - bluesky.protocols.HasHints
+    - bluesky.protocols.HasName
+    - typing.Protocol
+    - typing.Generic
+    protocols:
+    - Collectable
+    - Configurable
+    - Flyable
+    - HasHints
+    - HasName
+    - HasParent
+    - Preparable
+    - Readable
+    - Stageable
+    - Triggerable
+    - WritesExternalAssets
+    - WritesStreamAssets
+    name: blob
+    description: Simulates a detector and writes Blobs to file.
+    connected: true
+    hinted_fields:
+    - blob
+  det:
+    classes:
+    - ophyd_async.sim._point_detector.SimPointDetector
+    - ophyd_async.core._readable.StandardReadable
+    - ophyd_async.core._standard_base._StandardBase
+    - ophyd_async.core._device.Device
+    - ophyd_async.core._protocol.AsyncReadable
+    - ophyd_async.core._protocol.AsyncConfigurable
+    - bluesky.protocols.HasHints
+    - bluesky.protocols.HasName
+    - ophyd_async.core._protocol.AsyncStageable
+    - typing.Protocol
+    - typing.Generic
+    protocols:
+    - Configurable
+    - HasHints
+    - HasName
+    - HasParent
+    - Readable
+    - Stageable
+    - Triggerable
+    name: det
+    description: Simalutes a point detector with multiple channels.
+    connected: true
+    hinted_fields:
+    - det-channel-1-value
+    - det-channel-2-value
+    - det-channel-3-value
+    children:
+      acquire_time:
+        classes:
+        - ophyd_async.core._signal.SignalRW
+        - ophyd_async.core._signal.SignalR
+        - ophyd_async.core._signal.SignalW
+        - ophyd_async.core._signal.Signal
+        - ophyd_async.core._device.Device
+        - ophyd_async.core._protocol.AsyncReadable
+        - ophyd_async.core._protocol.AsyncStageable
+        - bluesky.protocols.Subscribable
+        - bluesky.protocols.HasName
+        - bluesky.protocols.Locatable
+        - bluesky.protocols.Movable
+        - typing.Protocol
+        - typing.Generic
+        protocols:
+        - HasName
+        - HasParent
+        - Locatable
+        - Movable
+        - Readable
+        - Stageable
+        - Subscribable
+        signal: true
+        name: det-acquire_time
+        description: Signal that can be both read and set.
+        connected: true
+        access: rw
+        set_type:
+          kind: number
+        datakey:
+          dtype: number
+          shape: []
+          dtype_numpy: <f8
+          source: soft://det-acquire_time
+        read_format: none
+      acquiring:
+        classes:
+        - ophyd_async.core._signal.SignalR
+        - ophyd_async.core._signal.Signal
+        - ophyd_async.core._device.Device
+        - ophyd_async.core._protocol.AsyncReadable
+        - ophyd_async.core._protocol.AsyncStageable
+        - bluesky.protocols.Subscribable
+        - bluesky.protocols.HasName
+        - typing.Protocol
+        - typing.Generic
+        protocols:
+        - HasName
+        - HasParent
+        - Readable
+        - Stageable
+        - Subscribable
+        signal: true
+        name: det-acquiring
+        description: Signal that can be read from and monitored.
+        connected: true
+        access: r
+        datakey:
+          dtype: boolean
+          shape: []
+          dtype_numpy: '|b1'
+          source: soft://det-acquiring
+        read_format: none
+      channel:
+        classes:
+        - ophyd_async.core._device.DeviceVector
+        - collections.abc.MutableMapping
+        - collections.abc.Mapping
+        - collections.abc.Collection
+        - collections.abc.Sized
+        - collections.abc.Iterable
+        - collections.abc.Container
+        - ophyd_async.core._device.Device
+        - bluesky.protocols.HasName
+        - typing.Protocol
+        - typing.Generic
+        protocols:
+        - HasName
+        - HasParent
+        name: det-channel
+        description: Defines a dictionary of Device children with arbitrary integer
+          keys.
+        connected: true
+        index: int
+        children:
+          '1':
+            classes:
+            - ophyd_async.sim._point_detector.SimPointDetectorChannel
+            - ophyd_async.core._readable.StandardReadable
+            - ophyd_async.core._standard_base._StandardBase
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncConfigurable
+            - bluesky.protocols.HasHints
+            - bluesky.protocols.HasName
+            - ophyd_async.core._protocol.AsyncStageable
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - Configurable
+            - HasHints
+            - HasName
+            - HasParent
+            - Readable
+            - Stageable
+            name: det-channel-1
+            connected: true
+            hinted_fields:
+            - det-channel-1-value
+            children:
+              value:
+                classes:
+                - ophyd_async.core._signal.SignalR
+                - ophyd_async.core._signal.Signal
+                - ophyd_async.core._device.Device
+                - ophyd_async.core._protocol.AsyncReadable
+                - ophyd_async.core._protocol.AsyncStageable
+                - bluesky.protocols.Subscribable
+                - bluesky.protocols.HasName
+                - typing.Protocol
+                - typing.Generic
+                protocols:
+                - HasName
+                - HasParent
+                - Readable
+                - Stageable
+                - Subscribable
+                signal: true
+                name: det-channel-1-value
+                description: Signal that can be read from and monitored.
+                connected: true
+                access: r
+                read_format: hinted
+                datakey:
+                  dtype: integer
+                  shape: []
+                  dtype_numpy: <i8
+                  source: soft://det-channel-1-value
+              mode:
+                classes:
+                - ophyd_async.core._signal.SignalRW
+                - ophyd_async.core._signal.SignalR
+                - ophyd_async.core._signal.SignalW
+                - ophyd_async.core._signal.Signal
+                - ophyd_async.core._device.Device
+                - ophyd_async.core._protocol.AsyncReadable
+                - ophyd_async.core._protocol.AsyncStageable
+                - bluesky.protocols.Subscribable
+                - bluesky.protocols.HasName
+                - bluesky.protocols.Locatable
+                - bluesky.protocols.Movable
+                - typing.Protocol
+                - typing.Generic
+                protocols:
+                - HasName
+                - HasParent
+                - Locatable
+                - Movable
+                - Readable
+                - Stageable
+                - Subscribable
+                signal: true
+                name: det-channel-1-mode
+                description: Signal that can be both read and set.
+                connected: true
+                access: rw
+                set_type:
+                  kind: enum
+                  name: ophyd_async.sim._point_detector.EnergyMode
+                  choices:
+                  - value: Low Energy
+                  - value: High Energy
+                datakey:
+                  dtype: string
+                  shape: []
+                  dtype_numpy: '|S40'
+                  source: soft://det-channel-1-mode
+                  choices:
+                  - Low Energy
+                  - High Energy
+                read_format: config
+          '2':
+            classes:
+            - ophyd_async.sim._point_detector.SimPointDetectorChannel
+            - ophyd_async.core._readable.StandardReadable
+            - ophyd_async.core._standard_base._StandardBase
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncConfigurable
+            - bluesky.protocols.HasHints
+            - bluesky.protocols.HasName
+            - ophyd_async.core._protocol.AsyncStageable
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - Configurable
+            - HasHints
+            - HasName
+            - HasParent
+            - Readable
+            - Stageable
+            name: det-channel-2
+            connected: true
+            hinted_fields:
+            - det-channel-2-value
+            children:
+              value:
+                classes:
+                - ophyd_async.core._signal.SignalR
+                - ophyd_async.core._signal.Signal
+                - ophyd_async.core._device.Device
+                - ophyd_async.core._protocol.AsyncReadable
+                - ophyd_async.core._protocol.AsyncStageable
+                - bluesky.protocols.Subscribable
+                - bluesky.protocols.HasName
+                - typing.Protocol
+                - typing.Generic
+                protocols:
+                - HasName
+                - HasParent
+                - Readable
+                - Stageable
+                - Subscribable
+                signal: true
+                name: det-channel-2-value
+                description: Signal that can be read from and monitored.
+                connected: true
+                access: r
+                read_format: hinted
+                datakey:
+                  dtype: integer
+                  shape: []
+                  dtype_numpy: <i8
+                  source: soft://det-channel-2-value
+              mode:
+                classes:
+                - ophyd_async.core._signal.SignalRW
+                - ophyd_async.core._signal.SignalR
+                - ophyd_async.core._signal.SignalW
+                - ophyd_async.core._signal.Signal
+                - ophyd_async.core._device.Device
+                - ophyd_async.core._protocol.AsyncReadable
+                - ophyd_async.core._protocol.AsyncStageable
+                - bluesky.protocols.Subscribable
+                - bluesky.protocols.HasName
+                - bluesky.protocols.Locatable
+                - bluesky.protocols.Movable
+                - typing.Protocol
+                - typing.Generic
+                protocols:
+                - HasName
+                - HasParent
+                - Locatable
+                - Movable
+                - Readable
+                - Stageable
+                - Subscribable
+                signal: true
+                name: det-channel-2-mode
+                description: Signal that can be both read and set.
+                connected: true
+                access: rw
+                set_type:
+                  kind: enum
+                  name: ophyd_async.sim._point_detector.EnergyMode
+                  choices:
+                  - value: Low Energy
+                  - value: High Energy
+                datakey:
+                  dtype: string
+                  shape: []
+                  dtype_numpy: '|S40'
+                  source: soft://det-channel-2-mode
+                  choices:
+                  - Low Energy
+                  - High Energy
+                read_format: config
+          '3':
+            classes:
+            - ophyd_async.sim._point_detector.SimPointDetectorChannel
+            - ophyd_async.core._readable.StandardReadable
+            - ophyd_async.core._standard_base._StandardBase
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncConfigurable
+            - bluesky.protocols.HasHints
+            - bluesky.protocols.HasName
+            - ophyd_async.core._protocol.AsyncStageable
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - Configurable
+            - HasHints
+            - HasName
+            - HasParent
+            - Readable
+            - Stageable
+            name: det-channel-3
+            connected: true
+            hinted_fields:
+            - det-channel-3-value
+            children:
+              value:
+                classes:
+                - ophyd_async.core._signal.SignalR
+                - ophyd_async.core._signal.Signal
+                - ophyd_async.core._device.Device
+                - ophyd_async.core._protocol.AsyncReadable
+                - ophyd_async.core._protocol.AsyncStageable
+                - bluesky.protocols.Subscribable
+                - bluesky.protocols.HasName
+                - typing.Protocol
+                - typing.Generic
+                protocols:
+                - HasName
+                - HasParent
+                - Readable
+                - Stageable
+                - Subscribable
+                signal: true
+                name: det-channel-3-value
+                description: Signal that can be read from and monitored.
+                connected: true
+                access: r
+                read_format: hinted
+                datakey:
+                  dtype: integer
+                  shape: []
+                  dtype_numpy: <i8
+                  source: soft://det-channel-3-value
+              mode:
+                classes:
+                - ophyd_async.core._signal.SignalRW
+                - ophyd_async.core._signal.SignalR
+                - ophyd_async.core._signal.SignalW
+                - ophyd_async.core._signal.Signal
+                - ophyd_async.core._device.Device
+                - ophyd_async.core._protocol.AsyncReadable
+                - ophyd_async.core._protocol.AsyncStageable
+                - bluesky.protocols.Subscribable
+                - bluesky.protocols.HasName
+                - bluesky.protocols.Locatable
+                - bluesky.protocols.Movable
+                - typing.Protocol
+                - typing.Generic
+                protocols:
+                - HasName
+                - HasParent
+                - Locatable
+                - Movable
+                - Readable
+                - Stageable
+                - Subscribable
+                signal: true
+                name: det-channel-3-mode
+                description: Signal that can be both read and set.
+                connected: true
+                access: rw
+                set_type:
+                  kind: enum
+                  name: ophyd_async.sim._point_detector.EnergyMode
+                  choices:
+                  - value: Low Energy
+                  - value: High Energy
+                datakey:
+                  dtype: string
+                  shape: []
+                  dtype_numpy: '|S40'
+                  source: soft://det-channel-3-mode
+                  choices:
+                  - Low Energy
+                  - High Energy
+                read_format: config
+  stage:
+    classes:
+    - ophyd_async.sim._stage.SimStage
+    - ophyd_async.core._readable.StandardReadable
+    - ophyd_async.core._standard_base._StandardBase
+    - ophyd_async.core._device.Device
+    - ophyd_async.core._protocol.AsyncReadable
+    - ophyd_async.core._protocol.AsyncConfigurable
+    - bluesky.protocols.HasHints
+    - bluesky.protocols.HasName
+    - ophyd_async.core._protocol.AsyncStageable
+    - typing.Protocol
+    - typing.Generic
+    protocols:
+    - Configurable
+    - HasHints
+    - HasName
+    - HasParent
+    - Readable
+    - Stageable
+    name: stage
+    description: A simulated sample stage with X and Y movables.
+    connected: true
+    hinted_fields:
+    - stage-x
+    - stage-y
+    children:
+      x:
+        classes:
+        - ophyd_async.sim._motor.SimMotor
+        - ophyd_async.core._readable.StandardReadable
+        - ophyd_async.core._movable.StandardMovable
+        - ophyd_async.core._flyable.StandardFlyable
+        - ophyd_async.core._standard_base._StandardBase
+        - ophyd_async.core._device.Device
+        - ophyd_async.core._protocol.AsyncReadable
+        - ophyd_async.core._protocol.AsyncConfigurable
+        - bluesky.protocols.HasHints
+        - bluesky.protocols.Locatable
+        - bluesky.protocols.Movable
+        - bluesky.protocols.Checkable
+        - bluesky.protocols.Stoppable
+        - bluesky.protocols.Subscribable
+        - bluesky.protocols.Preparable
+        - bluesky.protocols.Flyable
+        - bluesky.protocols.HasName
+        - ophyd_async.core._protocol.AsyncStageable
+        - typing.Protocol
+        - typing.Generic
+        protocols:
+        - Checkable
+        - Configurable
+        - Flyable
+        - HasHints
+        - HasName
+        - HasParent
+        - Locatable
+        - Movable
+        - NamedMovable
+        - Preparable
+        - Readable
+        - Stageable
+        - Stoppable
+        - Subscribable
+        name: stage-x
+        description: For usage when simulating a motor.
+        connected: true
+        hinted_fields:
+        - stage-x
+        set_type:
+          kind: number
+        children:
+          user_readback:
+            classes:
+            - ophyd_async.core._signal.SignalR
+            - ophyd_async.core._signal.Signal
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncStageable
+            - bluesky.protocols.Subscribable
+            - bluesky.protocols.HasName
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - HasName
+            - HasParent
+            - Readable
+            - Stageable
+            - Subscribable
+            signal: true
+            name: stage-x
+            description: Signal that can be read from and monitored.
+            connected: true
+            access: r
+            read_format: hinted
+            datakey:
+              dtype: number
+              shape: []
+              dtype_numpy: <f8
+              source: soft://stage-x
+              units: mm
+          motor_done_move:
+            classes:
+            - ophyd_async.core._signal.SignalR
+            - ophyd_async.core._signal.Signal
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncStageable
+            - bluesky.protocols.Subscribable
+            - bluesky.protocols.HasName
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - HasName
+            - HasParent
+            - Readable
+            - Stageable
+            - Subscribable
+            signal: true
+            name: stage-x-motor_done_move
+            description: Signal that can be read from and monitored.
+            connected: true
+            access: r
+            datakey:
+              dtype: integer
+              shape: []
+              dtype_numpy: <i8
+              source: soft://stage-x-motor_done_move
+            read_format: none
+          velocity:
+            classes:
+            - ophyd_async.core._signal.SignalRW
+            - ophyd_async.core._signal.SignalR
+            - ophyd_async.core._signal.SignalW
+            - ophyd_async.core._signal.Signal
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncStageable
+            - bluesky.protocols.Subscribable
+            - bluesky.protocols.HasName
+            - bluesky.protocols.Locatable
+            - bluesky.protocols.Movable
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - HasName
+            - HasParent
+            - Locatable
+            - Movable
+            - Readable
+            - Stageable
+            - Subscribable
+            signal: true
+            name: stage-x-velocity
+            description: Signal that can be both read and set.
+            connected: true
+            access: rw
+            set_type:
+              kind: number
+            datakey:
+              dtype: number
+              shape: []
+              dtype_numpy: <f8
+              source: soft://stage-x-velocity
+            read_format: config
+          acceleration_time:
+            classes:
+            - ophyd_async.core._signal.SignalRW
+            - ophyd_async.core._signal.SignalR
+            - ophyd_async.core._signal.SignalW
+            - ophyd_async.core._signal.Signal
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncStageable
+            - bluesky.protocols.Subscribable
+            - bluesky.protocols.HasName
+            - bluesky.protocols.Locatable
+            - bluesky.protocols.Movable
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - HasName
+            - HasParent
+            - Locatable
+            - Movable
+            - Readable
+            - Stageable
+            - Subscribable
+            signal: true
+            name: stage-x-acceleration_time
+            description: Signal that can be both read and set.
+            connected: true
+            access: rw
+            set_type:
+              kind: number
+            datakey:
+              dtype: number
+              shape: []
+              dtype_numpy: <f8
+              source: soft://stage-x-acceleration_time
+            read_format: config
+          user_setpoint:
+            classes:
+            - ophyd_async.core._signal.SignalRW
+            - ophyd_async.core._signal.SignalR
+            - ophyd_async.core._signal.SignalW
+            - ophyd_async.core._signal.Signal
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncStageable
+            - bluesky.protocols.Subscribable
+            - bluesky.protocols.HasName
+            - bluesky.protocols.Locatable
+            - bluesky.protocols.Movable
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - HasName
+            - HasParent
+            - Locatable
+            - Movable
+            - Readable
+            - Stageable
+            - Subscribable
+            signal: true
+            name: stage-x-user_setpoint
+            description: Signal that can be both read and set.
+            connected: true
+            access: rw
+            set_type:
+              kind: number
+            datakey:
+              dtype: number
+              shape: []
+              dtype_numpy: <f8
+              source: soft://stage-x-user_setpoint
+              units: mm
+            read_format: none
+          motor_stop:
+            classes:
+            - ophyd_async.core._signal.SignalRW
+            - ophyd_async.core._signal.SignalR
+            - ophyd_async.core._signal.SignalW
+            - ophyd_async.core._signal.Signal
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncStageable
+            - bluesky.protocols.Subscribable
+            - bluesky.protocols.HasName
+            - bluesky.protocols.Locatable
+            - bluesky.protocols.Movable
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - HasName
+            - HasParent
+            - Locatable
+            - Movable
+            - Readable
+            - Stageable
+            - Subscribable
+            signal: true
+            name: stage-x-motor_stop
+            description: Signal that can be both read and set.
+            connected: true
+            access: rw
+            set_type:
+              kind: integer
+            datakey:
+              dtype: integer
+              shape: []
+              dtype_numpy: <i8
+              source: soft://stage-x-motor_stop
+            read_format: none
+      y:
+        classes:
+        - ophyd_async.sim._motor.SimMotor
+        - ophyd_async.core._readable.StandardReadable
+        - ophyd_async.core._movable.StandardMovable
+        - ophyd_async.core._flyable.StandardFlyable
+        - ophyd_async.core._standard_base._StandardBase
+        - ophyd_async.core._device.Device
+        - ophyd_async.core._protocol.AsyncReadable
+        - ophyd_async.core._protocol.AsyncConfigurable
+        - bluesky.protocols.HasHints
+        - bluesky.protocols.Locatable
+        - bluesky.protocols.Movable
+        - bluesky.protocols.Checkable
+        - bluesky.protocols.Stoppable
+        - bluesky.protocols.Subscribable
+        - bluesky.protocols.Preparable
+        - bluesky.protocols.Flyable
+        - bluesky.protocols.HasName
+        - ophyd_async.core._protocol.AsyncStageable
+        - typing.Protocol
+        - typing.Generic
+        protocols:
+        - Checkable
+        - Configurable
+        - Flyable
+        - HasHints
+        - HasName
+        - HasParent
+        - Locatable
+        - Movable
+        - NamedMovable
+        - Preparable
+        - Readable
+        - Stageable
+        - Stoppable
+        - Subscribable
+        name: stage-y
+        description: For usage when simulating a motor.
+        connected: true
+        hinted_fields:
+        - stage-y
+        set_type:
+          kind: number
+        children:
+          user_readback:
+            classes:
+            - ophyd_async.core._signal.SignalR
+            - ophyd_async.core._signal.Signal
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncStageable
+            - bluesky.protocols.Subscribable
+            - bluesky.protocols.HasName
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - HasName
+            - HasParent
+            - Readable
+            - Stageable
+            - Subscribable
+            signal: true
+            name: stage-y
+            description: Signal that can be read from and monitored.
+            connected: true
+            access: r
+            read_format: hinted
+            datakey:
+              dtype: number
+              shape: []
+              dtype_numpy: <f8
+              source: soft://stage-y
+              units: mm
+          motor_done_move:
+            classes:
+            - ophyd_async.core._signal.SignalR
+            - ophyd_async.core._signal.Signal
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncStageable
+            - bluesky.protocols.Subscribable
+            - bluesky.protocols.HasName
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - HasName
+            - HasParent
+            - Readable
+            - Stageable
+            - Subscribable
+            signal: true
+            name: stage-y-motor_done_move
+            description: Signal that can be read from and monitored.
+            connected: true
+            access: r
+            datakey:
+              dtype: integer
+              shape: []
+              dtype_numpy: <i8
+              source: soft://stage-y-motor_done_move
+            read_format: none
+          velocity:
+            classes:
+            - ophyd_async.core._signal.SignalRW
+            - ophyd_async.core._signal.SignalR
+            - ophyd_async.core._signal.SignalW
+            - ophyd_async.core._signal.Signal
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncStageable
+            - bluesky.protocols.Subscribable
+            - bluesky.protocols.HasName
+            - bluesky.protocols.Locatable
+            - bluesky.protocols.Movable
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - HasName
+            - HasParent
+            - Locatable
+            - Movable
+            - Readable
+            - Stageable
+            - Subscribable
+            signal: true
+            name: stage-y-velocity
+            description: Signal that can be both read and set.
+            connected: true
+            access: rw
+            set_type:
+              kind: number
+            datakey:
+              dtype: number
+              shape: []
+              dtype_numpy: <f8
+              source: soft://stage-y-velocity
+            read_format: config
+          acceleration_time:
+            classes:
+            - ophyd_async.core._signal.SignalRW
+            - ophyd_async.core._signal.SignalR
+            - ophyd_async.core._signal.SignalW
+            - ophyd_async.core._signal.Signal
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncStageable
+            - bluesky.protocols.Subscribable
+            - bluesky.protocols.HasName
+            - bluesky.protocols.Locatable
+            - bluesky.protocols.Movable
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - HasName
+            - HasParent
+            - Locatable
+            - Movable
+            - Readable
+            - Stageable
+            - Subscribable
+            signal: true
+            name: stage-y-acceleration_time
+            description: Signal that can be both read and set.
+            connected: true
+            access: rw
+            set_type:
+              kind: number
+            datakey:
+              dtype: number
+              shape: []
+              dtype_numpy: <f8
+              source: soft://stage-y-acceleration_time
+            read_format: config
+          user_setpoint:
+            classes:
+            - ophyd_async.core._signal.SignalRW
+            - ophyd_async.core._signal.SignalR
+            - ophyd_async.core._signal.SignalW
+            - ophyd_async.core._signal.Signal
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncStageable
+            - bluesky.protocols.Subscribable
+            - bluesky.protocols.HasName
+            - bluesky.protocols.Locatable
+            - bluesky.protocols.Movable
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - HasName
+            - HasParent
+            - Locatable
+            - Movable
+            - Readable
+            - Stageable
+            - Subscribable
+            signal: true
+            name: stage-y-user_setpoint
+            description: Signal that can be both read and set.
+            connected: true
+            access: rw
+            set_type:
+              kind: number
+            datakey:
+              dtype: number
+              shape: []
+              dtype_numpy: <f8
+              source: soft://stage-y-user_setpoint
+              units: mm
+            read_format: none
+          motor_stop:
+            classes:
+            - ophyd_async.core._signal.SignalRW
+            - ophyd_async.core._signal.SignalR
+            - ophyd_async.core._signal.SignalW
+            - ophyd_async.core._signal.Signal
+            - ophyd_async.core._device.Device
+            - ophyd_async.core._protocol.AsyncReadable
+            - ophyd_async.core._protocol.AsyncStageable
+            - bluesky.protocols.Subscribable
+            - bluesky.protocols.HasName
+            - bluesky.protocols.Locatable
+            - bluesky.protocols.Movable
+            - typing.Protocol
+            - typing.Generic
+            protocols:
+            - HasName
+            - HasParent
+            - Locatable
+            - Movable
+            - Readable
+            - Stageable
+            - Subscribable
+            signal: true
+            name: stage-y-motor_stop
+            description: Signal that can be both read and set.
+            connected: true
+            access: rw
+            set_type:
+              kind: integer
+            datakey:
+              dtype: integer
+              shape: []
+              dtype_numpy: <i8
+              source: soft://stage-y-motor_stop
+            read_format: none
+  temperature:
+    classes:
+    - ophyd_async.core._signal.SignalRW
+    - ophyd_async.core._signal.SignalR
+    - ophyd_async.core._signal.SignalW
+    - ophyd_async.core._signal.Signal
+    - ophyd_async.core._device.Device
+    - ophyd_async.core._protocol.AsyncReadable
+    - ophyd_async.core._protocol.AsyncStageable
+    - bluesky.protocols.Subscribable
+    - bluesky.protocols.HasName
+    - bluesky.protocols.Locatable
+    - bluesky.protocols.Movable
+    - typing.Protocol
+    - typing.Generic
+    protocols:
+    - HasName
+    - HasParent
+    - Locatable
+    - Movable
+    - Readable
+    - Stageable
+    - Subscribable
+    signal: true
+    name: temperature
+    description: Signal that can be both read and set.
+    connected: false
+    access: rw
+    set_type:
+      kind: number
+    datakey:
+      dtype: number
+      shape: []
+      dtype_numpy: <f8
+      source: soft://temperature
+      units: K
+  theta:
+    classes:
+    - ophyd_async.sim._motor.SimMotor
+    - ophyd_async.core._readable.StandardReadable
+    - ophyd_async.core._movable.StandardMovable
+    - ophyd_async.core._flyable.StandardFlyable
+    - ophyd_async.core._standard_base._StandardBase
+    - ophyd_async.core._device.Device
+    - ophyd_async.core._protocol.AsyncReadable
+    - ophyd_async.core._protocol.AsyncConfigurable
+    - bluesky.protocols.HasHints
+    - bluesky.protocols.Locatable
+    - bluesky.protocols.Movable
+    - bluesky.protocols.Checkable
+    - bluesky.protocols.Stoppable
+    - bluesky.protocols.Subscribable
+    - bluesky.protocols.Preparable
+    - bluesky.protocols.Flyable
+    - bluesky.protocols.HasName
+    - ophyd_async.core._protocol.AsyncStageable
+    - typing.Protocol
+    - typing.Generic
+    protocols:
+    - Checkable
+    - Configurable
+    - Flyable
+    - HasHints
+    - HasName
+    - HasParent
+    - Locatable
+    - Movable
+    - NamedMovable
+    - Preparable
+    - Readable
+    - Stageable
+    - Stoppable
+    - Subscribable
+    name: theta
+    description: For usage when simulating a motor.
+    connected: true
+    hinted_fields:
+    - theta
+    set_type:
+      kind: number
+    children:
+      user_readback:
+        classes:
+        - ophyd_async.core._signal.SignalR
+        - ophyd_async.core._signal.Signal
+        - ophyd_async.core._device.Device
+        - ophyd_async.core._protocol.AsyncReadable
+        - ophyd_async.core._protocol.AsyncStageable
+        - bluesky.protocols.Subscribable
+        - bluesky.protocols.HasName
+        - typing.Protocol
+        - typing.Generic
+        protocols:
+        - HasName
+        - HasParent
+        - Readable
+        - Stageable
+        - Subscribable
+        signal: true
+        name: theta
+        description: Signal that can be read from and monitored.
+        connected: true
+        access: r
+        read_format: hinted
+        datakey:
+          dtype: number
+          shape: []
+          dtype_numpy: <f8
+          source: soft://theta
+          units: mm
+      motor_done_move:
+        classes:
+        - ophyd_async.core._signal.SignalR
+        - ophyd_async.core._signal.Signal
+        - ophyd_async.core._device.Device
+        - ophyd_async.core._protocol.AsyncReadable
+        - ophyd_async.core._protocol.AsyncStageable
+        - bluesky.protocols.Subscribable
+        - bluesky.protocols.HasName
+        - typing.Protocol
+        - typing.Generic
+        protocols:
+        - HasName
+        - HasParent
+        - Readable
+        - Stageable
+        - Subscribable
+        signal: true
+        name: theta-motor_done_move
+        description: Signal that can be read from and monitored.
+        connected: true
+        access: r
+        datakey:
+          dtype: integer
+          shape: []
+          dtype_numpy: <i8
+          source: soft://theta-motor_done_move
+        read_format: none
+      velocity:
+        classes:
+        - ophyd_async.core._signal.SignalRW
+        - ophyd_async.core._signal.SignalR
+        - ophyd_async.core._signal.SignalW
+        - ophyd_async.core._signal.Signal
+        - ophyd_async.core._device.Device
+        - ophyd_async.core._protocol.AsyncReadable
+        - ophyd_async.core._protocol.AsyncStageable
+        - bluesky.protocols.Subscribable
+        - bluesky.protocols.HasName
+        - bluesky.protocols.Locatable
+        - bluesky.protocols.Movable
+        - typing.Protocol
+        - typing.Generic
+        protocols:
+        - HasName
+        - HasParent
+        - Locatable
+        - Movable
+        - Readable
+        - Stageable
+        - Subscribable
+        signal: true
+        name: theta-velocity
+        description: Signal that can be both read and set.
+        connected: true
+        access: rw
+        set_type:
+          kind: number
+        datakey:
+          dtype: number
+          shape: []
+          dtype_numpy: <f8
+          source: soft://theta-velocity
+        read_format: config
+      acceleration_time:
+        classes:
+        - ophyd_async.core._signal.SignalRW
+        - ophyd_async.core._signal.SignalR
+        - ophyd_async.core._signal.SignalW
+        - ophyd_async.core._signal.Signal
+        - ophyd_async.core._device.Device
+        - ophyd_async.core._protocol.AsyncReadable
+        - ophyd_async.core._protocol.AsyncStageable
+        - bluesky.protocols.Subscribable
+        - bluesky.protocols.HasName
+        - bluesky.protocols.Locatable
+        - bluesky.protocols.Movable
+        - typing.Protocol
+        - typing.Generic
+        protocols:
+        - HasName
+        - HasParent
+        - Locatable
+        - Movable
+        - Readable
+        - Stageable
+        - Subscribable
+        signal: true
+        name: theta-acceleration_time
+        description: Signal that can be both read and set.
+        connected: true
+        access: rw
+        set_type:
+          kind: number
+        datakey:
+          dtype: number
+          shape: []
+          dtype_numpy: <f8
+          source: soft://theta-acceleration_time
+        read_format: config
+      user_setpoint:
+        classes:
+        - ophyd_async.core._signal.SignalRW
+        - ophyd_async.core._signal.SignalR
+        - ophyd_async.core._signal.SignalW
+        - ophyd_async.core._signal.Signal
+        - ophyd_async.core._device.Device
+        - ophyd_async.core._protocol.AsyncReadable
+        - ophyd_async.core._protocol.AsyncStageable
+        - bluesky.protocols.Subscribable
+        - bluesky.protocols.HasName
+        - bluesky.protocols.Locatable
+        - bluesky.protocols.Movable
+        - typing.Protocol
+        - typing.Generic
+        protocols:
+        - HasName
+        - HasParent
+        - Locatable
+        - Movable
+        - Readable
+        - Stageable
+        - Subscribable
+        signal: true
+        name: theta-user_setpoint
+        description: Signal that can be both read and set.
+        connected: true
+        access: rw
+        set_type:
+          kind: number
+        datakey:
+          dtype: number
+          shape: []
+          dtype_numpy: <f8
+          source: soft://theta-user_setpoint
+          units: mm
+        read_format: none
+      motor_stop:
+        classes:
+        - ophyd_async.core._signal.SignalRW
+        - ophyd_async.core._signal.SignalR
+        - ophyd_async.core._signal.SignalW
+        - ophyd_async.core._signal.Signal
+        - ophyd_async.core._device.Device
+        - ophyd_async.core._protocol.AsyncReadable
+        - ophyd_async.core._protocol.AsyncStageable
+        - bluesky.protocols.Subscribable
+        - bluesky.protocols.HasName
+        - bluesky.protocols.Locatable
+        - bluesky.protocols.Movable
+        - typing.Protocol
+        - typing.Generic
+        protocols:
+        - HasName
+        - HasParent
+        - Locatable
+        - Movable
+        - Readable
+        - Stageable
+        - Subscribable
+        signal: true
+        name: theta-motor_stop
+        description: Signal that can be both read and set.
+        connected: true
+        access: rw
+        set_type:
+          kind: integer
+        datakey:
+          dtype: integer
+          shape: []
+          dtype_numpy: <i8
+          source: soft://theta-motor_stop
+        read_format: none
