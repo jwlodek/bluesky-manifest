@@ -13,12 +13,17 @@ import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeAlias
 
 import yaml
 
 #: A type expression; see ``docs/plan_device_schema.md``.
 TypeExpr = dict[str, Any]
+
+#: A parameter or field value in a document: JSON, with devices, plans and
+#: records as tagged objects (``{"$device": path}``, ``{"$plan": name}``,
+#: ``{"$record": name, <field>: <value>, ...}``).
+Value: TypeAlias = "None | bool | int | float | str | list[Value] | dict[str, Value]"
 
 SCHEMA_VERSION = 1
 

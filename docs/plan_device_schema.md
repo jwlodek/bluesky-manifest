@@ -63,7 +63,7 @@ Each parameter has:
 | `type`        | [type expression](#type-expressions) | What it accepts.                                                                    |
 | `required`    | bool                       | True if it has no default.                                                                    |
 | `default`     | [value](#values)           | The default, if not required.                                                                 |
-| `description` | string                     | From the plan's numpydoc `Parameters` section.                                                |
+| `description` | string                     | `Annotated[T, doc("...")]`, else the plan's docstring `Parameters` section.                   |
 | `ui`          | UI hints                   | Optional.                                                                                     |
 
 See [`examples/plan_catalog.json`](examples/plan_catalog.json).
@@ -84,7 +84,7 @@ Every type is an object with a `kind`:
 | `plan`     | `names`                                                                                          | a plan passed as an argument         |
 | `sequence` | `items`, `min_items`, `max_items`, `unique`                                                      | `list[T]`, `Sequence[T]`             |
 | `tuple`    | `items` (one type per position)                                                                  | `tuple[A, B]`                        |
-| `mapping`  | `values`                                                                                         | `dict[str, T]`                       |
+| `mapping`  | `values`, `min_items`, `max_items`                                                               | `dict[str, T]`                       |
 | `union`    | `options`                                                                                        | `A \| B`                             |
 | `optional` | `of`                                                                                             | `T \| None`                          |
 | `record`   | `name`, `description`, `fields`                                                                  | a dataclass; see [Records](#records) |
@@ -96,7 +96,8 @@ A device node satisfies `{"kind": "device", ...}` if all of these hold:
 
 1. every name in `protocols` is in the node's `protocols`;
 2. if `classes` is given, at least one of them is in the node's `classes`.
-   The node lists its whole class hierarchy, so this is an `isinstance` check;
+   The node lists every public device class it inherits from, so this is an
+   `isinstance` check;
 3. the node is not a signal, unless `signals` is true.
 
 The candidates are every top-level device and every descendant, addressed by
@@ -141,9 +142,32 @@ from bluesky_manifest import write_catalog
 write_catalog(get_ipython().user_ns, "catalog.yml")
 ```
 
-`Units` is `bluesky_manifest.Units`; the numeric constraints are
-[annotated-types](https://github.com/annotated-types/annotated-types)
-(`Ge`, `Gt`, `Le`, `Lt`, `MultipleOf`, `MinLen`, `MaxLen`).
+`Units` is `bluesky_manifest.Units`; the other constraints are
+[annotated-types](https://github.com/annotated-types/annotated-types):
+
+| Metadata                                 | Applies to                  | Gives                                              |
+| ---------------------------------------- | --------------------------- | -------------------------------------------------- |
+| `Ge`, `Le`, `Gt`, `Lt`, `Interval`       | `number`, `integer`         | `minimum`, `maximum`, `exclusive_*` (integers: inclusive bounds) |
+| `MultipleOf`                             | `number`, `integer`         | `step`                                             |
+| `MinLen`, `MaxLen`, `Len`                | `string`                    | `min_length`, `max_length`                         |
+| `MinLen`, `MaxLen`, `Len`                | `sequence`, `mapping`       | `min_items`, `max_items`                           |
+| `re.compile(...)`, or anything with a `pattern` string (e.g. pydantic `StringConstraints`) | `string` | `pattern` |
+| `doc("...")`, or anything with a `documentation` string (e.g. `typing_extensions.Doc`) | parameters, record fields | `description`; takes precedence over docstrings |
+
+Patterns are written as given. Keep to syntax that Python's `re` and
+ECMAScript (which JSON Schema uses) agree on, so every client reads them the
+same way. Other metadata, such as annotated-types predicates (`IsDigits`,
+`LowerCase`, ...), is ignored: a client can't evaluate an arbitrary Python
+function.
+
+### Qualified names
+
+Classes, enums and records are named `module.QualName`. If a
+parent package re-exports the object, the shallowest such package is used, so
+`ophyd_async.core._device.Device` is written as `ophyd_async.core.Device`. Only
+packages that are already imported are checked, so naming never imports
+anything. Plan parameter types and device nodes are named the same way, so
+`classes` match as long as both sides are generated by the same code.
 
 ## Values
 
@@ -166,6 +190,36 @@ default if the argument is omitted.
 A `PlanCall` names the plan and gives its `args` and `kwargs` as values:
 
 See [`examples/plan_call.json`](examples/plan_call.json).
+
+### Validating a call
+
+`bluesky_manifest.validate` turns type expressions into JSON Schemas (draft
+2020-12), so any client can check a `PlanCall` with an off-the-shelf validator:
+
+| Type expression                     | JSON Schema                                                         |
+| ----------------------------------- | ------------------------------------------------------------------- |
+| `number`, `integer`                 | `type`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`; integers also `multipleOf` from `step` |
+| `boolean`                           | `type`                                                              |
+| `string`                            | `type`, `minLength`, `maxLength`, `pattern`                         |
+| `literal`, `enum`                   | `enum` of the values                                                |
+| `device`                            | `{"$device": path}`; with a registry, `path` is one of the devices that satisfy the type |
+| `plan`                              | `{"$plan": name}`, from `names` if given                            |
+| `sequence`                          | `array`, `items`, `minItems`, `maxItems`, `uniqueItems`             |
+| `tuple`                             | `array` with `prefixItems`                                          |
+| `mapping`                           | `object`, `additionalProperties`, `minProperties`, `maxProperties`  |
+| `union`, `optional`                 | `anyOf` (with `null` for `optional`)                                |
+| `record`                            | `object` with `$record` fixed to the record's name and a property per field |
+| `any`                               | `{}`                                                                |
+
+`call_schema(plan, registry)` combines these into the schema of a whole call:
+positional arguments in `args` (`prefixItems`), keyword arguments in `kwargs`,
+each required parameter given exactly once, and nothing unknown.
+`validate_call(catalog, call, registry)` applies it and names the argument in
+each message, e.g. `positions[1]: 12 is greater than the maximum of 10`.
+
+A number's `step` is not checked, since `multipleOf` on floats fails on
+rounding errors. A server should validate every call it receives, even if the
+client already did.
 
 ### Device paths
 
@@ -205,8 +259,9 @@ Each field has a `name`, `type`, `required`, `default`, `description` and
 - A field is required if it has neither a `default` nor a `default_factory`. A
   `default_factory`'s result is used as the default only if it can be
   represented as a value.
-- Field descriptions come from `field(metadata={"description": ...})`, or
-  the dataclass docstring's numpydoc `Attributes` section.
+- Field descriptions come from `Annotated[T, doc(...)]`, then
+  `field(metadata={"description": ...})`, then the dataclass docstring's
+  `Attributes` section.
 - Records may nest, and may appear inside `sequence`, `optional` and `union`
   types. Devices are checked at every depth.
 - The class must use the `__init__` that `@dataclass` generates, since the
@@ -232,7 +287,7 @@ Pydantic models and `TypedDict`s can be described the same way.
 
 | Key             | Type                  | Meaning                                                                                             |
 | --------------- | --------------------- | --------------------------------------------------------------------------------------------------- |
-| `classes`       | list of qualified names | The class hierarchy, most derived first (the MRO without `object`).                               |
+| `classes`       | list of qualified names | Public device classes in the MRO, most derived first. Protocols and other mixins (they are in `protocols`), and classes whose name starts with `_`, are left out. |
 | `protocols`     | list                  | The bluesky protocols it satisfies, as checked with `isinstance` on the server.                     |
 | `signal`        | bool                  | True for a signal rather than a device.                                                             |
 | `name`          | string                | Its own `name`, the prefix of its data keys.                                                        |
@@ -294,5 +349,5 @@ Until a server provides this format, a client can convert the Queue Server's
 | `kind` (`{"name", "value"}`)                          | `kind`, lower-cased.                                                     |
 | `allowed_devices` `classname`, `components`           | A node with `classes: [classname]`, `protocols` from the `is_readable`, `is_movable` and `is_flyable` flags, and `children` from `components`. |
 
-Records, `set_type`, data keys, the class hierarchy and the other protocols
+Records, `set_type`, data keys, the device base classes and the other protocols
 have no Queue Server equivalent.

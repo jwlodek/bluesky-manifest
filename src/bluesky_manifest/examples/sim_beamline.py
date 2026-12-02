@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import re
 from collections.abc import Sequence
 from typing import Annotated, Literal
 
 import bluesky.plan_stubs as bps
 import bluesky.plans as bp
-from annotated_types import Ge, Gt, Le
+from annotated_types import Ge, Gt, Le, Len, MaxLen, MinLen, doc
 from bluesky.protocols import Movable, Readable
 from ophyd_async.sim import SimPointDetector, SimStage
 
@@ -50,7 +51,7 @@ class GridSetup:
 
 
 def count_detectors(
-    detectors: Sequence[Readable],
+    detectors: Annotated[Sequence[Readable], MinLen(1)],
     num: Annotated[int, Ge(1)] = 1,
     delay: Annotated[float, Units("s"), Ge(0)] = 0.0,
 ):
@@ -95,6 +96,46 @@ def line_scan(
         How to drive the shutter.
     """
     yield from bp.scan(list(detectors), motor, start, stop, num=num)
+
+
+def list_scan(
+    detectors: Annotated[Sequence[Readable], MinLen(1)],
+    motor: Movable,
+    positions: Annotated[
+        list[Annotated[float, Units("mm"), Ge(-10), Le(10)]], Len(2, 50)
+    ],
+):
+    """Move a motor through a list of positions and read detectors at each one.
+
+    Parameters
+    ----------
+    detectors : Sequence[Readable]
+        The detectors to read; at least one.
+    motor : Movable
+        The motor to move.
+    positions : list[float]
+        Between 2 and 50 positions, each within +/- 10 mm.
+    """
+    yield from bp.list_scan(list(detectors), motor, positions)
+
+
+def measure_sample(
+    detectors: Annotated[Sequence[Readable], MinLen(1), doc("The detectors to read.")],
+    sample_id: Annotated[
+        str, re.compile(r"^[A-Z]{2}[0-9]{4}$"), doc("Sample ID, e.g. AB1234.")
+    ],
+    metadata: Annotated[
+        dict[str, str], MaxLen(10), doc("Up to 10 extra metadata entries.")
+    ]
+    | None = None,
+):
+    """Read detectors once, tagging the run with a sample ID and metadata.
+
+    The parameters are described with ``doc()`` instead of a docstring section.
+    """
+    yield from bp.count(
+        list(detectors), md={"sample_id": sample_id, **(metadata or {})}
+    )
 
 
 def grid_scan(setup: GridSetup, half_width: Annotated[float, Units("mm")] = 2.0):

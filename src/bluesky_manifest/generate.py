@@ -43,14 +43,14 @@ from ophyd_async.core import (
     SignalX,
 )
 
+from bluesky_manifest._names import _QUALIFIED_NAME, qualified_name
 from bluesky_manifest.model import SCHEMA_VERSION
+from bluesky_manifest.namespace import DEVICE_BASES, is_connected, is_device_type
 from bluesky_manifest.namespace import SIGNAL_TYPES as _SIGNAL_TYPES
-from bluesky_manifest.namespace import is_connected, is_device_type
 from bluesky_manifest.namespace import iter_children as _iter_children
 from bluesky_manifest.namespace import looks_like_device as _looks_like_device
 from bluesky_manifest.namespace import walk_namespace as _walk_namespace
 
-_QUALIFIED_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 _PROTOCOLS = sorted(
     (name, proto)
     for name, proto in vars(bluesky.protocols).items()
@@ -97,12 +97,6 @@ def set_type(obj: Movable[Any]) -> type | None:
             if hasattr(origin, "set") and args and isinstance(args[0], type):
                 return args[0]
     return None
-
-
-def qualified_name(obj: Any) -> str | None:
-    """Return ``module.QualName`` of a class or function, or None if not importable."""
-    name = f"{getattr(obj, '__module__', '')}.{getattr(obj, '__qualname__', '')}"
-    return name if _QUALIFIED_NAME.fullmatch(name) else None
 
 
 # -- Type expressions ---------------------------------------------------------
@@ -229,6 +223,7 @@ _CONSTRAINT_KEYS = {
     "integer": {"ge": "minimum", "le": "maximum", "multiple_of": "step"},
     "string": {"min_length": "min_length", "max_length": "max_length"},
     "sequence": {"min_length": "min_items", "max_length": "max_items"},
+    "mapping": {"min_length": "min_items", "max_length": "max_items"},
 }
 
 
@@ -243,6 +238,13 @@ def _constrain(expr: dict[str, Any], metadata: list[Any]) -> dict[str, Any]:
             value = getattr(item, attr, None)
             if isinstance(value, int | float) and not isinstance(value, bool):
                 expr[key] = value
+        if expr["kind"] == "string":
+            # re.compile(...) and pydantic's StringConstraints(pattern=...).
+            pattern = getattr(item, "pattern", None)
+            if isinstance(pattern, re.Pattern):
+                pattern = pattern.pattern
+            if isinstance(pattern, str):
+                expr["pattern"] = pattern
         if expr["kind"] == "integer":
             # The schema's integer type has inclusive bounds only.
             if isinstance(gt := getattr(item, "gt", None), int):
@@ -273,7 +275,11 @@ def _record(cls: type, records: set[type]) -> dict[str, Any]:
         default = _field_default(f)
         if default is not dataclasses.MISSING:
             entry["default"] = default
-        description = f.metadata.get("description") or descriptions.get(f.name)
+        description = (
+            _annotated_doc(hints.get(f.name))
+            or f.metadata.get("description")
+            or descriptions.get(f.name)
+        )
         if description:
             entry["description"] = description
         fields.append(entry)
@@ -430,7 +436,7 @@ def describe_plan(
                 entry["default"] = to_value(p.default, device_paths)
             except ValueError:
                 pass
-        if description := descriptions.get(p.name):
+        if description := _annotated_doc(hint) or descriptions.get(p.name):
             entry["description"] = description
         parameters.append(entry)
     plan: dict[str, Any] = {"name": name}
@@ -526,7 +532,15 @@ def _node(
     parents: list[tuple[Any, dict[str, dict[str, Any]]]],
     ancestors: set[int],
 ) -> dict[str, Any]:
-    classes = [n for c in type(obj).__mro__[:-1] if (n := qualified_name(c))]
+    # Only public device classes: protocols are listed separately, and mixins
+    # such as typing.Generic or private bases say nothing a client can use.
+    classes = [
+        n
+        for c in type(obj).__mro__
+        if issubclass(c, DEVICE_BASES)
+        and not c.__name__.startswith("_")
+        and (n := qualified_name(c))
+    ]
     node: dict[str, Any] = {
         "classes": classes or [type(obj).__name__],
         "protocols": [n for n, p in _PROTOCOLS if _satisfies(obj, p)],
@@ -715,6 +729,24 @@ def _json_safe(obj: Any) -> Any:
 
 
 # -- Shared -------------------------------------------------------------------
+
+
+def _annotated_doc(hint: Any) -> str | None:
+    """Return the text of ``Annotated[T, doc("...")]`` metadata, if any.
+
+    Accepts anything with a ``documentation`` string, so ``typing_extensions.Doc``
+    works too. Looks inside unions, so ``Annotated[T, doc("...")] | None`` works.
+    """
+    origin = typing.get_origin(hint)
+    if origin is typing.Union or origin is types.UnionType:
+        return next(filter(None, map(_annotated_doc, typing.get_args(hint))), None)
+    if origin is not typing.Annotated:
+        return None
+    for item in typing.get_args(hint)[1:]:
+        documentation = getattr(item, "documentation", None)
+        if isinstance(documentation, str) and documentation:
+            return documentation
+    return None
 
 
 def _type_hints(obj: Any) -> dict[str, Any]:

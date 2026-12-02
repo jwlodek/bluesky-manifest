@@ -2,13 +2,14 @@ import dataclasses
 import enum
 import functools
 import json
+import re
 from collections.abc import Sequence
 from typing import Annotated, Any
 
 import bluesky.plan_stubs as bps
 import pytest
 import yaml
-from annotated_types import Ge, Gt
+from annotated_types import Ge, Gt, MaxLen, MinLen, doc
 from bluesky.protocols import Movable, Readable
 from ophyd_async.core import (
     Device,
@@ -112,6 +113,41 @@ def rest_style(count: int):
     yield from bps.null()
 
 
+@dataclasses.dataclass
+class Documented:
+    """Fields documented through ``doc()``."""
+
+    gap: Annotated[float, doc("The gap width.")] = dataclasses.field(
+        default=1.0, metadata={"description": "Ignored: doc() wins."}
+    )
+
+
+def documented(
+    sample: Annotated[str, doc("Sample name.")],
+    setup: Documented,
+    count: Annotated[int, doc("How many to count.")] = 1,
+    note: Annotated[str, doc("A note.")] | None = None,
+):
+    """Use descriptions from ``Annotated`` metadata.
+
+    Parameters
+    ----------
+    count : int
+        Ignored: doc() wins.
+    """
+    yield from bps.null()
+
+
+def test_annotated_doc_takes_precedence_over_other_descriptions():
+    catalog = plan_catalog({"documented": documented})
+    params = {p["name"]: p for p in catalog["plans"]["documented"]["parameters"]}
+    assert params["sample"]["description"] == "Sample name."
+    assert params["count"]["description"] == "How many to count."
+    assert params["note"]["description"] == "A note."
+    [gap] = params["setup"]["type"]["fields"]
+    assert gap["description"] == "The gap width."
+
+
 @pytest.mark.parametrize("plan", [google_style, rest_style])
 def test_plan_catalog_reads_parameter_descriptions_in_other_styles(plan):
     catalog = plan_catalog({plan.__name__: plan})
@@ -194,7 +230,13 @@ def test_device_registry_describes_the_tree(namespace):
     motor = devices["motor"]
     assert motor["aliases"] == ["m"]
     assert motor["connected"] is True
-    assert motor["classes"][0].endswith(".SimMotor")
+    assert motor["classes"] == [
+        "ophyd_async.sim.SimMotor",
+        "ophyd_async.core.StandardReadable",
+        "ophyd_async.core.StandardMovable",
+        "ophyd_async.core.StandardFlyable",
+        "ophyd_async.core.Device",
+    ]
     assert {"Movable", "Readable", "Locatable", "Stoppable"} <= set(motor["protocols"])
     assert motor["set_type"] == {"kind": "number"}
     readback = motor["children"]["user_readback"]
@@ -253,6 +295,19 @@ def test_values_tag_devices_and_records(namespace):
         (
             int | str,
             {"kind": "union", "options": [{"kind": "integer"}, {"kind": "string"}]},
+        ),
+        (
+            Annotated[dict[str, int], MinLen(1), MaxLen(3)],
+            {
+                "kind": "mapping",
+                "values": {"kind": "integer"},
+                "min_items": 1,
+                "max_items": 3,
+            },
+        ),
+        (
+            Annotated[str, re.compile(r"^[A-Z]{2}\d+$")],
+            {"kind": "string", "pattern": r"^[A-Z]{2}\d+$"},
         ),
     ],
 )

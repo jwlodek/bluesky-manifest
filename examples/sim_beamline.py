@@ -4,13 +4,15 @@ Like an IPython startup profile: create a RunEngine and some ophyd-async sim
 devices, import the plans (defined in
 :mod:`bluesky_manifest.examples.sim_beamline`), then describe everything in this
 module's namespace and write it to ``sim_beamline_catalog.yml`` next to this
-script.
+script, then checks a couple of plan calls against it, as a client would.
 
 Run with::
 
     uv run python examples/sim_beamline.py
 """
 
+import os
+import sys
 from pathlib import Path
 from tempfile import gettempdir
 
@@ -29,11 +31,19 @@ from ophyd_async.sim import (
     SimStage,
 )
 
-from bluesky_manifest import load_catalog, write_catalog
+from bluesky_manifest import (
+    PlanCatalog,
+    Value,
+    load_catalog,
+    validate_call,
+    write_catalog,
+)
 from bluesky_manifest.examples.sim_beamline import (  # noqa: F401
     count_detectors,
     grid_scan,
     line_scan,
+    list_scan,
+    measure_sample,
     set_exposure,
 )
 
@@ -52,6 +62,296 @@ with init_devices():
 temperature = soft_signal_rw(float, 295.0, units="K", name="temperature")
 
 
+# Color the results when writing to a terminal; see https://no-color.org.
+_COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def _status(ok: bool) -> str:
+    text, code = ("ok", "32") if ok else ("invalid", "31")
+    return f"\033[{code}m[{text}]\033[0m" if _COLOR else f"[{text}]"
+
+
+# -- Plan calls ---------------------------------------------------------------
+
+
+def calls(catalog: PlanCatalog) -> list[tuple[str, dict[str, Value]]]:
+    """Return ``PlanCall`` documents, as a client would send them.
+
+    Arguments are JSON values, with devices as ``{"$device": path}`` and records
+    as ``{"$record": name, <field>: <value>, ...}``. ``args`` and ``kwargs`` may
+    be left out. A client needs nothing from the beamline's namespace: enum
+    arguments are given by value, and the record's name is read from the type
+    of the plan's ``setup`` parameter in the catalog.
+    """
+    grid_setup = catalog["grid_scan"].parameter("setup").type["name"]
+    return [
+        # Valid calls.
+        (
+            "count with keyword arguments",
+            {
+                "plan": "count_detectors",
+                "args": [[{"$device": "det"}]],
+                "kwargs": {"num": 5, "delay": 0.1},
+            },
+        ),
+        (
+            "count a DeviceVector child and a second detector",
+            {
+                "plan": "count_detectors",
+                "kwargs": {
+                    "detectors": [{"$device": "det.channel[1]"}, {"$device": "blob"}]
+                },
+            },
+        ),
+        (
+            "line scan, the enum given by value",
+            {
+                "plan": "line_scan",
+                "args": [[{"$device": "det"}], {"$device": "theta"}, 0, 2],
+                "kwargs": {"shutter": "Closed"},
+            },
+        ),
+        (
+            "list scan of a stage axis",
+            {
+                "plan": "list_scan",
+                "args": [[{"$device": "det"}], {"$device": "stage.x"}, [0, 2.5, 5]],
+            },
+        ),
+        (
+            "grid scan with a full record",
+            {
+                "plan": "grid_scan",
+                "args": [
+                    {
+                        "$record": grid_setup,
+                        "stage": {"$device": "stage"},
+                        "detectors": [{"$device": "det"}, {"$device": "blob"}],
+                        "step": 0.25,
+                    }
+                ],
+                "kwargs": {"half_width": 1.0},
+            },
+        ),
+        (
+            "grid scan relying on defaults, the record named by the catalog",
+            {
+                "plan": "grid_scan",
+                "args": [
+                    {
+                        "$record": grid_setup,
+                        "stage": {"$device": "stage"},
+                        "detectors": [],
+                    }
+                ],
+            },
+        ),
+        (
+            "measure a sample with metadata",
+            {
+                "plan": "measure_sample",
+                "args": [[{"$device": "det"}], "AB1234"],
+                "kwargs": {"metadata": {"operator": "jwlodek", "note": "first light"}},
+            },
+        ),
+        (
+            "set exposure in milliseconds",
+            {
+                "plan": "set_exposure",
+                "args": [{"$device": "det"}, 50],
+                "kwargs": {"unit_hint": "ms"},
+            },
+        ),
+        (
+            "line scan, the enum given by its value",
+            {
+                "plan": "line_scan",
+                "args": [[{"$device": "det"}], {"$device": "theta"}, -1, 1, 21],
+                "kwargs": {"shutter": "Open"},
+            },
+        ),
+        (
+            "grid scan, leaving out kwargs",
+            {
+                "plan": "grid_scan",
+                "args": [
+                    {
+                        "$record": grid_setup,
+                        "stage": {"$device": "stage"},
+                        "detectors": [{"$device": "det"}],
+                    }
+                ],
+            },
+        ),
+        (
+            "measure a sample, all by keyword",
+            {
+                "plan": "measure_sample",
+                "kwargs": {
+                    "detectors": [{"$device": "det.channel[2]"}],
+                    "sample_id": "CD0042",
+                    "metadata": {"operator": "jwlodek"},
+                },
+            },
+        ),
+        # Invalid calls.
+        ("unknown plan", {"plan": "move_to_the_moon"}),
+        (
+            "count zero times, with a string delay",
+            {
+                "plan": "count_detectors",
+                "args": [[{"$device": "det"}]],
+                "kwargs": {"num": 0, "delay": "fast"},
+            },
+        ),
+        (
+            "count with a non-integer number of readings",
+            {
+                "plan": "count_detectors",
+                "args": [[{"$device": "det"}]],
+                "kwargs": {"num": 2.5},
+            },
+        ),
+        (
+            "count a signal; detectors must be devices",
+            {"plan": "count_detectors", "args": [[{"$device": "temperature"}]]},
+        ),
+        (
+            "count a device that doesn't exist",
+            {"plan": "count_detectors", "args": [[{"$device": "det2"}]]},
+        ),
+        (
+            "line scan missing its stop position",
+            {
+                "plan": "line_scan",
+                "args": [[{"$device": "det"}], {"$device": "theta"}, 0],
+            },
+        ),
+        (
+            "line scan passing the keyword-only shutter by position",
+            {
+                "plan": "line_scan",
+                "args": [[{"$device": "det"}], {"$device": "theta"}, 0, 1, 11, "Open"],
+            },
+        ),
+        (
+            "line scan with too many points and an unknown shutter mode",
+            {
+                "plan": "line_scan",
+                "args": [[{"$device": "det"}], {"$device": "theta"}, 0, 1, 1001],
+                "kwargs": {"shutter": "Half"},
+            },
+        ),
+        (
+            "line scan with an unexpected argument",
+            {
+                "plan": "line_scan",
+                "args": [[{"$device": "det"}], {"$device": "theta"}, 0, 1],
+                "kwargs": {"speed": 2},
+            },
+        ),
+        (
+            "list scan with no detectors, a detector as the motor, too far a move",
+            {"plan": "list_scan", "args": [[], {"$device": "det"}, [0, 12]]},
+        ),
+        (
+            "list scan with a single position",
+            {
+                "plan": "list_scan",
+                "args": [[{"$device": "det"}], {"$device": "theta"}, [1]],
+            },
+        ),
+        (
+            "grid scan on a motor rather than a SimStage, with a zero step",
+            {
+                "plan": "grid_scan",
+                "args": [
+                    {
+                        "$record": grid_setup,
+                        "stage": {"$device": "theta"},
+                        "detectors": [{"$device": "det"}],
+                        "step": 0,
+                    }
+                ],
+            },
+        ),
+        (
+            "grid scan with the wrong record type and a missing field",
+            {
+                "plan": "grid_scan",
+                "args": [
+                    {"$record": "my_beamline.OtherSetup", "stage": {"$device": "stage"}}
+                ],
+            },
+        ),
+        (
+            "measure a sample with a malformed ID",
+            {"plan": "measure_sample", "args": [[{"$device": "det"}], "sample-1"]},
+        ),
+        (
+            "measure a sample with too much metadata",
+            {
+                "plan": "measure_sample",
+                "args": [[{"$device": "det"}], "AB1234"],
+                "kwargs": {
+                    "metadata": {
+                        "key0": "value",
+                        "key1": "value",
+                        "key2": "value",
+                        "key3": "value",
+                        "key4": "value",
+                        "key5": "value",
+                        "key6": "value",
+                        "key7": "value",
+                        "key8": "value",
+                        "key9": "value",
+                        "key10": "value",
+                    }
+                },
+            },
+        ),
+        (
+            "measure a sample with non-string and reserved metadata",
+            {
+                "plan": "measure_sample",
+                "args": [[{"$device": "det"}], "AB1234"],
+                "kwargs": {"metadata": {"run": 3, "$x": "y"}},
+            },
+        ),
+        (
+            "set exposure on the wrong detector type, in unknown units",
+            {
+                "plan": "set_exposure",
+                "args": [{"$device": "blob"}, 0.1],
+                "kwargs": {"unit_hint": "us"},
+            },
+        ),
+        (
+            "set exposure, giving it by position and by keyword",
+            {
+                "plan": "set_exposure",
+                "args": [{"$device": "det"}, 0.1],
+                "kwargs": {"exposure": 0.2},
+            },
+        ),
+        (
+            "set exposure to zero",
+            {"plan": "set_exposure", "args": [{"$device": "det"}, 0]},
+        ),
+        (
+            "line scan with a device given as a bare string",
+            {"plan": "line_scan", "args": [[{"$device": "det"}], "theta", 0, 1]},
+        ),
+        (
+            "grid scan with the record given as a plain object",
+            {
+                "plan": "grid_scan",
+                "args": [{"stage": {"$device": "stage"}, "detectors": []}],
+            },
+        ),
+    ]
+
+
 if __name__ == "__main__":
     output = Path(__file__).with_name("sim_beamline_catalog.yml")
     write_catalog(globals(), output, revision=1)
@@ -60,3 +360,11 @@ if __name__ == "__main__":
     print(f"Wrote {output}")
     print(f"  plans:   {', '.join(catalog)}")
     print(f"  devices: {', '.join(registry)}")
+
+    print("\nValidating plan calls:")
+    for description, call in calls(catalog):
+        errors = validate_call(catalog, call, registry)
+        print(f"\n{_status(not errors)} {description}")
+        print(f"    {call}")
+        for error in errors:
+            print(f"    - {error}")

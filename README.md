@@ -13,7 +13,7 @@ The catalog has two documents:
   with required protocols/classes, `record` for dataclasses, and so on),
   defaults, and descriptions taken from numpydoc/Google/reST docstrings.
 - **`DeviceRegistry`**: every device and signal in the namespace as a tree, with
-  its class hierarchy, the bluesky protocols it satisfies, what `set()` accepts,
+  its device classes (by public name), the bluesky protocols it satisfies, what `set()` accepts,
   hinted fields, and each signal's event-model `DataKey`.
 
 The full format is in [docs/plan_device_schema.md](docs/plan_device_schema.md).
@@ -57,7 +57,10 @@ use `plan_catalog(namespace)` and `device_registry(namespace)`.
 Parameter types come from type hints. Units and constraints go in
 `typing.Annotated` metadata, with `bluesky_manifest.Units` and
 [annotated-types](https://github.com/annotated-types/annotated-types)
-(`Ge`, `Gt`, `Le`, `Lt`, `MultipleOf`, `MinLen`, `MaxLen`):
+(`Ge`, `Gt`, `Le`, `Lt`, `Interval`, `MultipleOf`, `MinLen`, `MaxLen`, `Len`,
+`doc`), plus `re.compile(...)` for string patterns. See
+[docs/plan_device_schema.md](docs/plan_device_schema.md#generating-types-from-python)
+for the full mapping:
 
 ```python
 from typing import Annotated
@@ -117,21 +120,78 @@ registry.node("stage.x")  # nodes are addressed by path
 registry.find(plan.parameters[1].type)  # devices that fit "motor"
 ```
 
+### Validating calls
+
+A `PlanCall` document names a plan and gives its arguments as JSON values, with
+devices, plans and records as tagged objects. Any client can write one directly:
+
+```python
+call = {
+    "plan": "list_scan",
+    "args": [[], {"$device": "det"}, [0, 12]],
+}
+```
+
+A client needs nothing from the beamline's namespace to write one: enum
+arguments are given by value, and a record's name is the `name` of its type in
+the catalog:
+
+```python
+setup = catalog["grid_scan"].parameter("setup").type["name"]
+{
+    "plan": "grid_scan",
+    "args": [{"$record": setup, "stage": {"$device": "stage"}, "detectors": []}],
+}
+```
+
+`validate_call` checks a call against the catalog: every
+argument's type, bounds, lengths, patterns and enum choices, that required
+arguments are given once, and that there are no unknown ones. With a registry,
+device arguments must also be devices that fit the parameter:
+
+```python
+from bluesky_manifest import validate_call
+
+validate_call(catalog, call, registry)
+# ['detectors: [] should be non-empty',
+#  "motor.$device: 'det' is not one of ['stage.x', 'stage.y', 'theta']",
+#  'positions[1]: 12 is greater than the maximum of 10']
+```
+
+The checks are a JSON Schema: `call_schema(plan, registry)` returns the schema
+of a valid call, and `value_schema(type_expr)` that of a single value. A client
+in another language can validate calls with any draft 2020-12 validator.
+
 ## Example
 
 [examples/sim_beamline.py](examples/sim_beamline.py) is a small startup script
 for a simulated beamline. It creates a `RunEngine` and some ophyd-async sim
 devices (`SimStage`, `SimPointDetector`, `SimBlobDetector`, `SimMotor` and a
-soft signal), imports four plans, and writes the catalog of its own namespace:
-
-```bash
-uv run python examples/sim_beamline.py
-```
+soft signal), imports six plans, writes the catalog of its own namespace, and
+then validates calls against it (`calls()`, 11 valid and 21 invalid), printing
+what is wrong with each. The calls are plain `PlanCall` dictionaries, read the
+`GridSetup` record's name from the catalog, and give enum arguments by value,
+so they need nothing from the beamline's namespace:
 
 ```text
 Wrote examples/sim_beamline_catalog.yml
-  plans:   count_detectors, grid_scan, line_scan, set_exposure
+  plans:   count_detectors, grid_scan, line_scan, list_scan, measure_sample, set_exposure
   devices: blob, det, stage, temperature, theta
+
+Validating plan calls:
+
+[ok] list scan of a stage axis
+    {'plan': 'list_scan', 'args': [[{'$device': 'det'}], {'$device': 'stage.x'}, [0, 2.5, 5]]}
+...
+[invalid] grid scan on a motor rather than a SimStage, with a zero step
+    {'plan': 'grid_scan', 'args': [{'$record': 'bluesky_manifest.examples.sim_beamline.GridSetup', 'stage': {'$device': 'theta'}, 'detectors': [{'$device': 'det'}], 'step': 0}]}
+    - setup.stage.$device: 'theta' is not one of ['stage']
+    - setup.step: 0 is less than or equal to the minimum of 0
+...
+[invalid] measure a sample with non-string and reserved metadata
+    {'plan': 'measure_sample', 'args': [[{'$device': 'det'}], 'AB1234'], 'kwargs': {'metadata': {'run': 3, '$x': 'y'}}}
+    - metadata: key '$x' may not start with '$'
+    - metadata.run: 3 is not of type 'string'
 ```
 
 The plans, and the `ShutterMode` enum and `GridSetup` dataclass they take, are
@@ -142,8 +202,10 @@ rather than `__main__`. Between them they show:
 
 | Plan              | Shows                                                               |
 | ----------------- | ------------------------------------------------------------------- |
-| `count_detectors` | a sequence of `Readable` devices, integer and unit constraints     |
+| `count_detectors` | a sequence of at least one `Readable` (`MinLen(1)`), integer and unit constraints |
 | `line_scan`       | a `Movable` device, required numbers, a keyword-only `Enum`        |
+| `list_scan`       | a length-limited list (`Len(2, 50)`) whose items have units and bounds |
+| `measure_sample`  | a regex `pattern` on a string, a size-limited `dict`, and `doc()` descriptions |
 | `grid_scan`       | a dataclass parameter (`record`) holding a device class and devices |
 | `set_exposure`    | a concrete device class (`SimPointDetector`) and a `Literal`       |
 

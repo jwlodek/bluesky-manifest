@@ -53,6 +53,7 @@ dependencies = [
     { name = "annotated-types" },
     { name = "bluesky" },
     { name = "docstring-parser" },
+    { name = "jsonschema" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "ophyd-async" },
@@ -66,7 +67,6 @@ examples = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "jsonschema" },
     { name = "ophyd-async", extra = ["sim"] },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -78,6 +78,7 @@ requires-dist = [
     { name = "annotated-types" },
     { name = "bluesky" },
     { name = "docstring-parser" },
+    { name = "jsonschema" },
     { name = "numpy" },
     { name = "ophyd-async" },
     { name = "ophyd-async", extras = ["sim"], marker = "extra == 'examples'" },
@@ -87,7 +88,6 @@ provides-extras = ["examples"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "jsonschema" },
     { name = "ophyd-async", extras = ["sim"] },
     { name = "pytest" },
     { name = "pytest-asyncio" },

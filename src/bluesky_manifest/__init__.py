@@ -27,9 +27,11 @@ from bluesky_manifest.model import (
     Parameter,
     PlanCatalog,
     PlanDescription,
+    Value,
     device_types,
     load_catalog,
 )
+from bluesky_manifest.validate import call_schema, validate_call, value_schema
 
 try:
     from bluesky_manifest._version import __version__
@@ -41,6 +43,8 @@ SCHEMA_PATH = Path(__file__).parent / "schemas" / "plan_device_catalog.schema.js
 
 __all__ = [
     "SCHEMA_PATH",
+    "Value",
+    "call_schema",
     "__version__",
     "NO_DEFAULT",
     "SCHEMA_VERSION",
@@ -59,5 +63,7 @@ __all__ = [
     "set_type",
     "to_value",
     "type_expr",
+    "validate_call",
+    "value_schema",
     "write_catalog",
 ]

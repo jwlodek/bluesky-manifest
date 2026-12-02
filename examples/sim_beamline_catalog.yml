@@ -14,6 +14,7 @@ plans:
           kind: device
           protocols:
           - Readable
+        min_items: 1
       required: true
       description: The detectors to read.
     - name: num
@@ -48,7 +49,7 @@ plans:
           type:
             kind: device
             classes:
-            - ophyd_async.sim._stage.SimStage
+            - ophyd_async.sim.SimStage
           required: true
           description: The stage to scan.
         - name: detectors
@@ -137,6 +138,79 @@ plans:
       required: false
       default: Auto
       description: How to drive the shutter.
+  list_scan:
+    name: list_scan
+    module: bluesky_manifest.examples.sim_beamline
+    description: Move a motor through a list of positions and read detectors at each
+      one.
+    parameters:
+    - name: detectors
+      kind: positional_or_keyword
+      type:
+        kind: sequence
+        items:
+          kind: device
+          protocols:
+          - Readable
+        min_items: 1
+      required: true
+      description: The detectors to read; at least one.
+    - name: motor
+      kind: positional_or_keyword
+      type:
+        kind: device
+        protocols:
+        - Movable
+      required: true
+      description: The motor to move.
+    - name: positions
+      kind: positional_or_keyword
+      type:
+        kind: sequence
+        items:
+          kind: number
+          units: mm
+          minimum: -10
+          maximum: 10
+        min_items: 2
+        max_items: 50
+      required: true
+      description: Between 2 and 50 positions, each within +/- 10 mm.
+  measure_sample:
+    name: measure_sample
+    module: bluesky_manifest.examples.sim_beamline
+    description: Read detectors once, tagging the run with a sample ID and metadata.
+    parameters:
+    - name: detectors
+      kind: positional_or_keyword
+      type:
+        kind: sequence
+        items:
+          kind: device
+          protocols:
+          - Readable
+        min_items: 1
+      required: true
+      description: The detectors to read.
+    - name: sample_id
+      kind: positional_or_keyword
+      type:
+        kind: string
+        pattern: ^[A-Z]{2}[0-9]{4}$
+      required: true
+      description: Sample ID, e.g. AB1234.
+    - name: metadata
+      kind: positional_or_keyword
+      type:
+        kind: optional
+        of:
+          kind: mapping
+          values:
+            kind: string
+          max_items: 10
+      required: false
+      default: null
+      description: Up to 10 extra metadata entries.
   set_exposure:
     name: set_exposure
     module: bluesky_manifest.examples.sim_beamline
@@ -147,7 +221,7 @@ plans:
       type:
         kind: device
         classes:
-        - ophyd_async.sim._point_detector.SimPointDetector
+        - ophyd_async.sim.SimPointDetector
       required: true
       description: The detector to configure.
     - name: exposure
@@ -175,21 +249,9 @@ revision: 1
 devices:
   blob:
     classes:
-    - ophyd_async.sim._blob_detector.SimBlobDetector
-    - ophyd_async.core._detector.StandardDetector
-    - ophyd_async.core._device.Device
-    - bluesky.protocols.Stageable
-    - ophyd_async.core._protocol.AsyncConfigurable
-    - ophyd_async.core._protocol.AsyncReadable
-    - bluesky.protocols.Triggerable
-    - bluesky.protocols.Preparable
-    - bluesky.protocols.Flyable
-    - bluesky.protocols.Collectable
-    - bluesky.protocols.WritesStreamAssets
-    - bluesky.protocols.HasHints
-    - bluesky.protocols.HasName
-    - typing.Protocol
-    - typing.Generic
+    - ophyd_async.sim.SimBlobDetector
+    - ophyd_async.core.StandardDetector
+    - ophyd_async.core.Device
     protocols:
     - Collectable
     - Configurable
@@ -210,17 +272,9 @@ devices:
     - blob
   det:
     classes:
-    - ophyd_async.sim._point_detector.SimPointDetector
-    - ophyd_async.core._readable.StandardReadable
-    - ophyd_async.core._standard_base._StandardBase
-    - ophyd_async.core._device.Device
-    - ophyd_async.core._protocol.AsyncReadable
-    - ophyd_async.core._protocol.AsyncConfigurable
-    - bluesky.protocols.HasHints
-    - bluesky.protocols.HasName
-    - ophyd_async.core._protocol.AsyncStageable
-    - typing.Protocol
-    - typing.Generic
+    - ophyd_async.sim.SimPointDetector
+    - ophyd_async.core.StandardReadable
+    - ophyd_async.core.Device
     protocols:
     - Configurable
     - HasHints
@@ -239,19 +293,11 @@ devices:
     children:
       acquire_time:
         classes:
-        - ophyd_async.core._signal.SignalRW
-        - ophyd_async.core._signal.SignalR
-        - ophyd_async.core._signal.SignalW
-        - ophyd_async.core._signal.Signal
-        - ophyd_async.core._device.Device
-        - ophyd_async.core._protocol.AsyncReadable
-        - ophyd_async.core._protocol.AsyncStageable
-        - bluesky.protocols.Subscribable
-        - bluesky.protocols.HasName
-        - bluesky.protocols.Locatable
-        - bluesky.protocols.Movable
-        - typing.Protocol
-        - typing.Generic
+        - ophyd_async.core.SignalRW
+        - ophyd_async.core.SignalR
+        - ophyd_async.core.SignalW
+        - ophyd_async.core.Signal
+        - ophyd_async.core.Device
         protocols:
         - HasName
         - HasParent
@@ -275,15 +321,9 @@ devices:
         read_format: none
       acquiring:
         classes:
-        - ophyd_async.core._signal.SignalR
-        - ophyd_async.core._signal.Signal
-        - ophyd_async.core._device.Device
-        - ophyd_async.core._protocol.AsyncReadable
-        - ophyd_async.core._protocol.AsyncStageable
-        - bluesky.protocols.Subscribable
-        - bluesky.protocols.HasName
-        - typing.Protocol
-        - typing.Generic
+        - ophyd_async.core.SignalR
+        - ophyd_async.core.Signal
+        - ophyd_async.core.Device
         protocols:
         - HasName
         - HasParent
@@ -303,17 +343,8 @@ devices:
         read_format: none
       channel:
         classes:
-        - ophyd_async.core._device.DeviceVector
-        - collections.abc.MutableMapping
-        - collections.abc.Mapping
-        - collections.abc.Collection
-        - collections.abc.Sized
-        - collections.abc.Iterable
-        - collections.abc.Container
-        - ophyd_async.core._device.Device
-        - bluesky.protocols.HasName
-        - typing.Protocol
-        - typing.Generic
+        - ophyd_async.core.DeviceVector
+        - ophyd_async.core.Device
         protocols:
         - HasName
         - HasParent
@@ -326,16 +357,8 @@ devices:
           '1':
             classes:
             - ophyd_async.sim._point_detector.SimPointDetectorChannel
-            - ophyd_async.core._readable.StandardReadable
-            - ophyd_async.core._standard_base._StandardBase
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncConfigurable
-            - bluesky.protocols.HasHints
-            - bluesky.protocols.HasName
-            - ophyd_async.core._protocol.AsyncStageable
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.StandardReadable
+            - ophyd_async.core.Device
             protocols:
             - Configurable
             - HasHints
@@ -350,15 +373,9 @@ devices:
             children:
               value:
                 classes:
-                - ophyd_async.core._signal.SignalR
-                - ophyd_async.core._signal.Signal
-                - ophyd_async.core._device.Device
-                - ophyd_async.core._protocol.AsyncReadable
-                - ophyd_async.core._protocol.AsyncStageable
-                - bluesky.protocols.Subscribable
-                - bluesky.protocols.HasName
-                - typing.Protocol
-                - typing.Generic
+                - ophyd_async.core.SignalR
+                - ophyd_async.core.Signal
+                - ophyd_async.core.Device
                 protocols:
                 - HasName
                 - HasParent
@@ -378,19 +395,11 @@ devices:
                   source: soft://det-channel-1-value
               mode:
                 classes:
-                - ophyd_async.core._signal.SignalRW
-                - ophyd_async.core._signal.SignalR
-                - ophyd_async.core._signal.SignalW
-                - ophyd_async.core._signal.Signal
-                - ophyd_async.core._device.Device
-                - ophyd_async.core._protocol.AsyncReadable
-                - ophyd_async.core._protocol.AsyncStageable
-                - bluesky.protocols.Subscribable
-                - bluesky.protocols.HasName
-                - bluesky.protocols.Locatable
-                - bluesky.protocols.Movable
-                - typing.Protocol
-                - typing.Generic
+                - ophyd_async.core.SignalRW
+                - ophyd_async.core.SignalR
+                - ophyd_async.core.SignalW
+                - ophyd_async.core.Signal
+                - ophyd_async.core.Device
                 protocols:
                 - HasName
                 - HasParent
@@ -422,16 +431,8 @@ devices:
           '2':
             classes:
             - ophyd_async.sim._point_detector.SimPointDetectorChannel
-            - ophyd_async.core._readable.StandardReadable
-            - ophyd_async.core._standard_base._StandardBase
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncConfigurable
-            - bluesky.protocols.HasHints
-            - bluesky.protocols.HasName
-            - ophyd_async.core._protocol.AsyncStageable
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.StandardReadable
+            - ophyd_async.core.Device
             protocols:
             - Configurable
             - HasHints
@@ -446,15 +447,9 @@ devices:
             children:
               value:
                 classes:
-                - ophyd_async.core._signal.SignalR
-                - ophyd_async.core._signal.Signal
-                - ophyd_async.core._device.Device
-                - ophyd_async.core._protocol.AsyncReadable
-                - ophyd_async.core._protocol.AsyncStageable
-                - bluesky.protocols.Subscribable
-                - bluesky.protocols.HasName
-                - typing.Protocol
-                - typing.Generic
+                - ophyd_async.core.SignalR
+                - ophyd_async.core.Signal
+                - ophyd_async.core.Device
                 protocols:
                 - HasName
                 - HasParent
@@ -474,19 +469,11 @@ devices:
                   source: soft://det-channel-2-value
               mode:
                 classes:
-                - ophyd_async.core._signal.SignalRW
-                - ophyd_async.core._signal.SignalR
-                - ophyd_async.core._signal.SignalW
-                - ophyd_async.core._signal.Signal
-                - ophyd_async.core._device.Device
-                - ophyd_async.core._protocol.AsyncReadable
-                - ophyd_async.core._protocol.AsyncStageable
-                - bluesky.protocols.Subscribable
-                - bluesky.protocols.HasName
-                - bluesky.protocols.Locatable
-                - bluesky.protocols.Movable
-                - typing.Protocol
-                - typing.Generic
+                - ophyd_async.core.SignalRW
+                - ophyd_async.core.SignalR
+                - ophyd_async.core.SignalW
+                - ophyd_async.core.Signal
+                - ophyd_async.core.Device
                 protocols:
                 - HasName
                 - HasParent
@@ -518,16 +505,8 @@ devices:
           '3':
             classes:
             - ophyd_async.sim._point_detector.SimPointDetectorChannel
-            - ophyd_async.core._readable.StandardReadable
-            - ophyd_async.core._standard_base._StandardBase
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncConfigurable
-            - bluesky.protocols.HasHints
-            - bluesky.protocols.HasName
-            - ophyd_async.core._protocol.AsyncStageable
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.StandardReadable
+            - ophyd_async.core.Device
             protocols:
             - Configurable
             - HasHints
@@ -542,15 +521,9 @@ devices:
             children:
               value:
                 classes:
-                - ophyd_async.core._signal.SignalR
-                - ophyd_async.core._signal.Signal
-                - ophyd_async.core._device.Device
-                - ophyd_async.core._protocol.AsyncReadable
-                - ophyd_async.core._protocol.AsyncStageable
-                - bluesky.protocols.Subscribable
-                - bluesky.protocols.HasName
-                - typing.Protocol
-                - typing.Generic
+                - ophyd_async.core.SignalR
+                - ophyd_async.core.Signal
+                - ophyd_async.core.Device
                 protocols:
                 - HasName
                 - HasParent
@@ -570,19 +543,11 @@ devices:
                   source: soft://det-channel-3-value
               mode:
                 classes:
-                - ophyd_async.core._signal.SignalRW
-                - ophyd_async.core._signal.SignalR
-                - ophyd_async.core._signal.SignalW
-                - ophyd_async.core._signal.Signal
-                - ophyd_async.core._device.Device
-                - ophyd_async.core._protocol.AsyncReadable
-                - ophyd_async.core._protocol.AsyncStageable
-                - bluesky.protocols.Subscribable
-                - bluesky.protocols.HasName
-                - bluesky.protocols.Locatable
-                - bluesky.protocols.Movable
-                - typing.Protocol
-                - typing.Generic
+                - ophyd_async.core.SignalRW
+                - ophyd_async.core.SignalR
+                - ophyd_async.core.SignalW
+                - ophyd_async.core.Signal
+                - ophyd_async.core.Device
                 protocols:
                 - HasName
                 - HasParent
@@ -613,17 +578,9 @@ devices:
                 read_format: config
   stage:
     classes:
-    - ophyd_async.sim._stage.SimStage
-    - ophyd_async.core._readable.StandardReadable
-    - ophyd_async.core._standard_base._StandardBase
-    - ophyd_async.core._device.Device
-    - ophyd_async.core._protocol.AsyncReadable
-    - ophyd_async.core._protocol.AsyncConfigurable
-    - bluesky.protocols.HasHints
-    - bluesky.protocols.HasName
-    - ophyd_async.core._protocol.AsyncStageable
-    - typing.Protocol
-    - typing.Generic
+    - ophyd_async.sim.SimStage
+    - ophyd_async.core.StandardReadable
+    - ophyd_async.core.Device
     protocols:
     - Configurable
     - HasHints
@@ -640,26 +597,11 @@ devices:
     children:
       x:
         classes:
-        - ophyd_async.sim._motor.SimMotor
-        - ophyd_async.core._readable.StandardReadable
-        - ophyd_async.core._movable.StandardMovable
-        - ophyd_async.core._flyable.StandardFlyable
-        - ophyd_async.core._standard_base._StandardBase
-        - ophyd_async.core._device.Device
-        - ophyd_async.core._protocol.AsyncReadable
-        - ophyd_async.core._protocol.AsyncConfigurable
-        - bluesky.protocols.HasHints
-        - bluesky.protocols.Locatable
-        - bluesky.protocols.Movable
-        - bluesky.protocols.Checkable
-        - bluesky.protocols.Stoppable
-        - bluesky.protocols.Subscribable
-        - bluesky.protocols.Preparable
-        - bluesky.protocols.Flyable
-        - bluesky.protocols.HasName
-        - ophyd_async.core._protocol.AsyncStageable
-        - typing.Protocol
-        - typing.Generic
+        - ophyd_async.sim.SimMotor
+        - ophyd_async.core.StandardReadable
+        - ophyd_async.core.StandardMovable
+        - ophyd_async.core.StandardFlyable
+        - ophyd_async.core.Device
         protocols:
         - Checkable
         - Configurable
@@ -685,15 +627,9 @@ devices:
         children:
           user_readback:
             classes:
-            - ophyd_async.core._signal.SignalR
-            - ophyd_async.core._signal.Signal
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncStageable
-            - bluesky.protocols.Subscribable
-            - bluesky.protocols.HasName
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.SignalR
+            - ophyd_async.core.Signal
+            - ophyd_async.core.Device
             protocols:
             - HasName
             - HasParent
@@ -714,15 +650,9 @@ devices:
               units: mm
           motor_done_move:
             classes:
-            - ophyd_async.core._signal.SignalR
-            - ophyd_async.core._signal.Signal
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncStageable
-            - bluesky.protocols.Subscribable
-            - bluesky.protocols.HasName
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.SignalR
+            - ophyd_async.core.Signal
+            - ophyd_async.core.Device
             protocols:
             - HasName
             - HasParent
@@ -742,19 +672,11 @@ devices:
             read_format: none
           velocity:
             classes:
-            - ophyd_async.core._signal.SignalRW
-            - ophyd_async.core._signal.SignalR
-            - ophyd_async.core._signal.SignalW
-            - ophyd_async.core._signal.Signal
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncStageable
-            - bluesky.protocols.Subscribable
-            - bluesky.protocols.HasName
-            - bluesky.protocols.Locatable
-            - bluesky.protocols.Movable
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.SignalRW
+            - ophyd_async.core.SignalR
+            - ophyd_async.core.SignalW
+            - ophyd_async.core.Signal
+            - ophyd_async.core.Device
             protocols:
             - HasName
             - HasParent
@@ -778,19 +700,11 @@ devices:
             read_format: config
           acceleration_time:
             classes:
-            - ophyd_async.core._signal.SignalRW
-            - ophyd_async.core._signal.SignalR
-            - ophyd_async.core._signal.SignalW
-            - ophyd_async.core._signal.Signal
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncStageable
-            - bluesky.protocols.Subscribable
-            - bluesky.protocols.HasName
-            - bluesky.protocols.Locatable
-            - bluesky.protocols.Movable
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.SignalRW
+            - ophyd_async.core.SignalR
+            - ophyd_async.core.SignalW
+            - ophyd_async.core.Signal
+            - ophyd_async.core.Device
             protocols:
             - HasName
             - HasParent
@@ -814,19 +728,11 @@ devices:
             read_format: config
           user_setpoint:
             classes:
-            - ophyd_async.core._signal.SignalRW
-            - ophyd_async.core._signal.SignalR
-            - ophyd_async.core._signal.SignalW
-            - ophyd_async.core._signal.Signal
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncStageable
-            - bluesky.protocols.Subscribable
-            - bluesky.protocols.HasName
-            - bluesky.protocols.Locatable
-            - bluesky.protocols.Movable
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.SignalRW
+            - ophyd_async.core.SignalR
+            - ophyd_async.core.SignalW
+            - ophyd_async.core.Signal
+            - ophyd_async.core.Device
             protocols:
             - HasName
             - HasParent
@@ -851,19 +757,11 @@ devices:
             read_format: none
           motor_stop:
             classes:
-            - ophyd_async.core._signal.SignalRW
-            - ophyd_async.core._signal.SignalR
-            - ophyd_async.core._signal.SignalW
-            - ophyd_async.core._signal.Signal
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncStageable
-            - bluesky.protocols.Subscribable
-            - bluesky.protocols.HasName
-            - bluesky.protocols.Locatable
-            - bluesky.protocols.Movable
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.SignalRW
+            - ophyd_async.core.SignalR
+            - ophyd_async.core.SignalW
+            - ophyd_async.core.Signal
+            - ophyd_async.core.Device
             protocols:
             - HasName
             - HasParent
@@ -887,26 +785,11 @@ devices:
             read_format: none
       y:
         classes:
-        - ophyd_async.sim._motor.SimMotor
-        - ophyd_async.core._readable.StandardReadable
-        - ophyd_async.core._movable.StandardMovable
-        - ophyd_async.core._flyable.StandardFlyable
-        - ophyd_async.core._standard_base._StandardBase
-        - ophyd_async.core._device.Device
-        - ophyd_async.core._protocol.AsyncReadable
-        - ophyd_async.core._protocol.AsyncConfigurable
-        - bluesky.protocols.HasHints
-        - bluesky.protocols.Locatable
-        - bluesky.protocols.Movable
-        - bluesky.protocols.Checkable
-        - bluesky.protocols.Stoppable
-        - bluesky.protocols.Subscribable
-        - bluesky.protocols.Preparable
-        - bluesky.protocols.Flyable
-        - bluesky.protocols.HasName
-        - ophyd_async.core._protocol.AsyncStageable
-        - typing.Protocol
-        - typing.Generic
+        - ophyd_async.sim.SimMotor
+        - ophyd_async.core.StandardReadable
+        - ophyd_async.core.StandardMovable
+        - ophyd_async.core.StandardFlyable
+        - ophyd_async.core.Device
         protocols:
         - Checkable
         - Configurable
@@ -932,15 +815,9 @@ devices:
         children:
           user_readback:
             classes:
-            - ophyd_async.core._signal.SignalR
-            - ophyd_async.core._signal.Signal
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncStageable
-            - bluesky.protocols.Subscribable
-            - bluesky.protocols.HasName
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.SignalR
+            - ophyd_async.core.Signal
+            - ophyd_async.core.Device
             protocols:
             - HasName
             - HasParent
@@ -961,15 +838,9 @@ devices:
               units: mm
           motor_done_move:
             classes:
-            - ophyd_async.core._signal.SignalR
-            - ophyd_async.core._signal.Signal
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncStageable
-            - bluesky.protocols.Subscribable
-            - bluesky.protocols.HasName
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.SignalR
+            - ophyd_async.core.Signal
+            - ophyd_async.core.Device
             protocols:
             - HasName
             - HasParent
@@ -989,19 +860,11 @@ devices:
             read_format: none
           velocity:
             classes:
-            - ophyd_async.core._signal.SignalRW
-            - ophyd_async.core._signal.SignalR
-            - ophyd_async.core._signal.SignalW
-            - ophyd_async.core._signal.Signal
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncStageable
-            - bluesky.protocols.Subscribable
-            - bluesky.protocols.HasName
-            - bluesky.protocols.Locatable
-            - bluesky.protocols.Movable
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.SignalRW
+            - ophyd_async.core.SignalR
+            - ophyd_async.core.SignalW
+            - ophyd_async.core.Signal
+            - ophyd_async.core.Device
             protocols:
             - HasName
             - HasParent
@@ -1025,19 +888,11 @@ devices:
             read_format: config
           acceleration_time:
             classes:
-            - ophyd_async.core._signal.SignalRW
-            - ophyd_async.core._signal.SignalR
-            - ophyd_async.core._signal.SignalW
-            - ophyd_async.core._signal.Signal
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncStageable
-            - bluesky.protocols.Subscribable
-            - bluesky.protocols.HasName
-            - bluesky.protocols.Locatable
-            - bluesky.protocols.Movable
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.SignalRW
+            - ophyd_async.core.SignalR
+            - ophyd_async.core.SignalW
+            - ophyd_async.core.Signal
+            - ophyd_async.core.Device
             protocols:
             - HasName
             - HasParent
@@ -1061,19 +916,11 @@ devices:
             read_format: config
           user_setpoint:
             classes:
-            - ophyd_async.core._signal.SignalRW
-            - ophyd_async.core._signal.SignalR
-            - ophyd_async.core._signal.SignalW
-            - ophyd_async.core._signal.Signal
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncStageable
-            - bluesky.protocols.Subscribable
-            - bluesky.protocols.HasName
-            - bluesky.protocols.Locatable
-            - bluesky.protocols.Movable
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.SignalRW
+            - ophyd_async.core.SignalR
+            - ophyd_async.core.SignalW
+            - ophyd_async.core.Signal
+            - ophyd_async.core.Device
             protocols:
             - HasName
             - HasParent
@@ -1098,19 +945,11 @@ devices:
             read_format: none
           motor_stop:
             classes:
-            - ophyd_async.core._signal.SignalRW
-            - ophyd_async.core._signal.SignalR
-            - ophyd_async.core._signal.SignalW
-            - ophyd_async.core._signal.Signal
-            - ophyd_async.core._device.Device
-            - ophyd_async.core._protocol.AsyncReadable
-            - ophyd_async.core._protocol.AsyncStageable
-            - bluesky.protocols.Subscribable
-            - bluesky.protocols.HasName
-            - bluesky.protocols.Locatable
-            - bluesky.protocols.Movable
-            - typing.Protocol
-            - typing.Generic
+            - ophyd_async.core.SignalRW
+            - ophyd_async.core.SignalR
+            - ophyd_async.core.SignalW
+            - ophyd_async.core.Signal
+            - ophyd_async.core.Device
             protocols:
             - HasName
             - HasParent
@@ -1134,19 +973,11 @@ devices:
             read_format: none
   temperature:
     classes:
-    - ophyd_async.core._signal.SignalRW
-    - ophyd_async.core._signal.SignalR
-    - ophyd_async.core._signal.SignalW
-    - ophyd_async.core._signal.Signal
-    - ophyd_async.core._device.Device
-    - ophyd_async.core._protocol.AsyncReadable
-    - ophyd_async.core._protocol.AsyncStageable
-    - bluesky.protocols.Subscribable
-    - bluesky.protocols.HasName
-    - bluesky.protocols.Locatable
-    - bluesky.protocols.Movable
-    - typing.Protocol
-    - typing.Generic
+    - ophyd_async.core.SignalRW
+    - ophyd_async.core.SignalR
+    - ophyd_async.core.SignalW
+    - ophyd_async.core.Signal
+    - ophyd_async.core.Device
     protocols:
     - HasName
     - HasParent
@@ -1170,26 +1001,11 @@ devices:
       units: K
   theta:
     classes:
-    - ophyd_async.sim._motor.SimMotor
-    - ophyd_async.core._readable.StandardReadable
-    - ophyd_async.core._movable.StandardMovable
-    - ophyd_async.core._flyable.StandardFlyable
-    - ophyd_async.core._standard_base._StandardBase
-    - ophyd_async.core._device.Device
-    - ophyd_async.core._protocol.AsyncReadable
-    - ophyd_async.core._protocol.AsyncConfigurable
-    - bluesky.protocols.HasHints
-    - bluesky.protocols.Locatable
-    - bluesky.protocols.Movable
-    - bluesky.protocols.Checkable
-    - bluesky.protocols.Stoppable
-    - bluesky.protocols.Subscribable
-    - bluesky.protocols.Preparable
-    - bluesky.protocols.Flyable
-    - bluesky.protocols.HasName
-    - ophyd_async.core._protocol.AsyncStageable
-    - typing.Protocol
-    - typing.Generic
+    - ophyd_async.sim.SimMotor
+    - ophyd_async.core.StandardReadable
+    - ophyd_async.core.StandardMovable
+    - ophyd_async.core.StandardFlyable
+    - ophyd_async.core.Device
     protocols:
     - Checkable
     - Configurable
@@ -1215,15 +1031,9 @@ devices:
     children:
       user_readback:
         classes:
-        - ophyd_async.core._signal.SignalR
-        - ophyd_async.core._signal.Signal
-        - ophyd_async.core._device.Device
-        - ophyd_async.core._protocol.AsyncReadable
-        - ophyd_async.core._protocol.AsyncStageable
-        - bluesky.protocols.Subscribable
-        - bluesky.protocols.HasName
-        - typing.Protocol
-        - typing.Generic
+        - ophyd_async.core.SignalR
+        - ophyd_async.core.Signal
+        - ophyd_async.core.Device
         protocols:
         - HasName
         - HasParent
@@ -1244,15 +1054,9 @@ devices:
           units: mm
       motor_done_move:
         classes:
-        - ophyd_async.core._signal.SignalR
-        - ophyd_async.core._signal.Signal
-        - ophyd_async.core._device.Device
-        - ophyd_async.core._protocol.AsyncReadable
-        - ophyd_async.core._protocol.AsyncStageable
-        - bluesky.protocols.Subscribable
-        - bluesky.protocols.HasName
-        - typing.Protocol
-        - typing.Generic
+        - ophyd_async.core.SignalR
+        - ophyd_async.core.Signal
+        - ophyd_async.core.Device
         protocols:
         - HasName
         - HasParent
@@ -1272,19 +1076,11 @@ devices:
         read_format: none
       velocity:
         classes:
-        - ophyd_async.core._signal.SignalRW
-        - ophyd_async.core._signal.SignalR
-        - ophyd_async.core._signal.SignalW
-        - ophyd_async.core._signal.Signal
-        - ophyd_async.core._device.Device
-        - ophyd_async.core._protocol.AsyncReadable
-        - ophyd_async.core._protocol.AsyncStageable
-        - bluesky.protocols.Subscribable
-        - bluesky.protocols.HasName
-        - bluesky.protocols.Locatable
-        - bluesky.protocols.Movable
-        - typing.Protocol
-        - typing.Generic
+        - ophyd_async.core.SignalRW
+        - ophyd_async.core.SignalR
+        - ophyd_async.core.SignalW
+        - ophyd_async.core.Signal
+        - ophyd_async.core.Device
         protocols:
         - HasName
         - HasParent
@@ -1308,19 +1104,11 @@ devices:
         read_format: config
       acceleration_time:
         classes:
-        - ophyd_async.core._signal.SignalRW
-        - ophyd_async.core._signal.SignalR
-        - ophyd_async.core._signal.SignalW
-        - ophyd_async.core._signal.Signal
-        - ophyd_async.core._device.Device
-        - ophyd_async.core._protocol.AsyncReadable
-        - ophyd_async.core._protocol.AsyncStageable
-        - bluesky.protocols.Subscribable
-        - bluesky.protocols.HasName
-        - bluesky.protocols.Locatable
-        - bluesky.protocols.Movable
-        - typing.Protocol
-        - typing.Generic
+        - ophyd_async.core.SignalRW
+        - ophyd_async.core.SignalR
+        - ophyd_async.core.SignalW
+        - ophyd_async.core.Signal
+        - ophyd_async.core.Device
         protocols:
         - HasName
         - HasParent
@@ -1344,19 +1132,11 @@ devices:
         read_format: config
       user_setpoint:
         classes:
-        - ophyd_async.core._signal.SignalRW
-        - ophyd_async.core._signal.SignalR
-        - ophyd_async.core._signal.SignalW
-        - ophyd_async.core._signal.Signal
-        - ophyd_async.core._device.Device
-        - ophyd_async.core._protocol.AsyncReadable
-        - ophyd_async.core._protocol.AsyncStageable
-        - bluesky.protocols.Subscribable
-        - bluesky.protocols.HasName
-        - bluesky.protocols.Locatable
-        - bluesky.protocols.Movable
-        - typing.Protocol
-        - typing.Generic
+        - ophyd_async.core.SignalRW
+        - ophyd_async.core.SignalR
+        - ophyd_async.core.SignalW
+        - ophyd_async.core.Signal
+        - ophyd_async.core.Device
         protocols:
         - HasName
         - HasParent
@@ -1381,19 +1161,11 @@ devices:
         read_format: none
       motor_stop:
         classes:
-        - ophyd_async.core._signal.SignalRW
-        - ophyd_async.core._signal.SignalR
-        - ophyd_async.core._signal.SignalW
-        - ophyd_async.core._signal.Signal
-        - ophyd_async.core._device.Device
-        - ophyd_async.core._protocol.AsyncReadable
-        - ophyd_async.core._protocol.AsyncStageable
-        - bluesky.protocols.Subscribable
-        - bluesky.protocols.HasName
-        - bluesky.protocols.Locatable
-        - bluesky.protocols.Movable
-        - typing.Protocol
-        - typing.Generic
+        - ophyd_async.core.SignalRW
+        - ophyd_async.core.SignalR
+        - ophyd_async.core.SignalW
+        - ophyd_async.core.Signal
+        - ophyd_async.core.Device
         protocols:
         - HasName
         - HasParent
