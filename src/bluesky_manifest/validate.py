@@ -282,10 +282,7 @@ def _leaves(error: ValidationError) -> list[tuple[list[Any], str]]:
     the fewest errors. If the value has none of the options' types, say so.
     """
     if not error.context:
-        if "propertyNames" in error.relative_schema_path:
-            message = f"key {error.instance!r} may not start with '$'"
-            return [(list(error.absolute_path), message)]
-        return [(list(error.absolute_path), _shorten(error))]
+        return [_message(error)]
     options: dict[Any, list[ValidationError]] = {}
     for e in error.context:
         options.setdefault(e.relative_schema_path[0], []).append(e)
@@ -309,6 +306,25 @@ def _leaves(error: ValidationError) -> list[tuple[list[Any], str]]:
         return [(list(error.absolute_path), message)]
     best = best_match(error.context)
     return [(list(best.absolute_path), _shorten(best))]
+
+
+def _message(error: ValidationError) -> tuple[list[Any], str]:
+    """Return ``(path, message)`` for an error with no sub-errors."""
+    path = list(error.absolute_path)
+    if "propertyNames" in error.relative_schema_path:
+        return path, f"key {error.instance!r} may not start with '$'"
+    if error.validator == "required" and isinstance(error.schema, dict):
+        record = error.schema.get("properties", {}).get("$record", {}).get("const")
+        if record is not None and "$record" not in error.instance:
+            return (
+                path,
+                f"expected a {record} record, got a plain object (no '$record')",
+            )
+    if error.validator == "const" and path[-1:] == ["$record"]:
+        return path[:-1], (
+            f"expected a {error.validator_value} record, not {error.instance!r}"
+        )
+    return path, _shorten(error)
 
 
 def _short_repr(value: Any, limit: int = 60) -> str:

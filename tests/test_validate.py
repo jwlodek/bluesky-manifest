@@ -103,6 +103,18 @@ _INVALID = [
         "setup.motor.$device: 'det' is not one of ['motor']",
     ),
     (_call([{"$device": "temperature"}], [0, 1]), "detectors[0].$device: 'tempera"),
+    (
+        _call([{"$device": "det"}], [0, 1], setup={"motor": {"$device": "motor"}}),
+        f"setup: expected a {_SETUP} record, got a plain object (no '$record')",
+    ),
+    (
+        _call(
+            [{"$device": "det"}],
+            [0, 1],
+            setup={"$record": "other.Setup", "motor": {"$device": "motor"}},
+        ),
+        f"setup: expected a {_SETUP} record, not 'other.Setup'",
+    ),
     (_call([{"$device": "det"}]), "positions: missing required argument"),
     (
         _call([{"$device": "det"}], [0, 1], positions=[0, 1]),
