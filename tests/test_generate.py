@@ -22,6 +22,7 @@ from ophyd_async.sim import SimMotor, SimPointDetector
 
 from bluesky_manifest import (
     SCHEMA_PATH,
+    Doc,
     Units,
     device_registry,
     hint_mismatch,
@@ -116,17 +117,17 @@ def rest_style(count: int):
 
 @dataclasses.dataclass
 class Documented:
-    """Fields documented through ``doc()``."""
+    """Fields documented through ``Doc``."""
 
-    gap: Annotated[float, doc("The gap width.")] = dataclasses.field(
-        default=1.0, metadata={"description": "Ignored: doc() wins."}
+    gap: Annotated[float, Doc("The gap width.")] = dataclasses.field(
+        default=1.0, metadata={"description": "Ignored: Doc wins."}
     )
 
 
 def documented(
-    sample: Annotated[str, doc("Sample name.")],
+    sample: Annotated[str, Doc("Sample name.")],
     setup: Documented,
-    count: Annotated[int, doc("How many to count.")] = 1,
+    count: Annotated[int, Doc("How many to count.")] = 1,
     note: Annotated[str, doc("A note.")] | None = None,
 ):
     """Use descriptions from ``Annotated`` metadata.
@@ -134,7 +135,7 @@ def documented(
     Parameters
     ----------
     count : int
-        Ignored: doc() wins.
+        Ignored: Doc wins.
     """
     yield from bps.null()
 

@@ -82,6 +82,18 @@ class Units:
 
 
 @dataclasses.dataclass(frozen=True)
+class Doc:
+    """``Annotated`` metadata describing a parameter or record field.
+
+    E.g. ``Annotated[float, Doc("The gap width.")]``. It takes precedence over
+    the docstring. Anything else with a ``documentation`` string, such as
+    annotated-types' ``doc()`` or ``typing_extensions.Doc``, works too.
+    """
+
+    documentation: str
+
+
+@dataclasses.dataclass(frozen=True)
 class Inline:
     """``Annotated`` metadata putting a dataclass's fields on one line in forms.
 
@@ -1093,10 +1105,10 @@ def _json_safe(obj: Any) -> Any:
 
 
 def _annotated_doc(hint: Any) -> str | None:
-    """Return the text of ``Annotated[T, doc("...")]`` metadata, if any.
+    """Return the text of ``Annotated[T, Doc("...")]`` metadata, if any.
 
-    Accepts anything with a ``documentation`` string, so ``typing_extensions.Doc``
-    works too. Looks inside unions, so ``Annotated[T, doc("...")] | None`` works.
+    Accepts anything with a ``documentation`` string (see :class:`Doc`). Looks
+    inside unions, so ``Annotated[T, Doc("...")] | None`` works.
     """
     origin = typing.get_origin(hint)
     if origin is typing.Union or origin is types.UnionType:

@@ -16,11 +16,11 @@ from typing import Annotated, Literal
 
 import bluesky.plan_stubs as bps
 import bluesky.plans as bp
-from annotated_types import Ge, Gt, Le, Len, MaxLen, MinLen, doc
+from annotated_types import Ge, Gt, Le, Len, MaxLen, MinLen
 from bluesky.protocols import Movable, Readable
 from ophyd_async.sim import SimPointDetector, SimStage
 
-from bluesky_manifest import Units
+from bluesky_manifest import Doc, Units
 
 
 class ShutterMode(enum.Enum):
@@ -120,18 +120,18 @@ def list_scan(
 
 
 def measure_sample(
-    detectors: Annotated[Sequence[Readable], MinLen(1), doc("The detectors to read.")],
+    detectors: Annotated[Sequence[Readable], MinLen(1), Doc("The detectors to read.")],
     sample_id: Annotated[
-        str, re.compile(r"^[A-Z]{2}[0-9]{4}$"), doc("Sample ID, e.g. AB1234.")
+        str, re.compile(r"^[A-Z]{2}[0-9]{4}$"), Doc("Sample ID, e.g. AB1234.")
     ],
     metadata: Annotated[
-        dict[str, str], MaxLen(10), doc("Up to 10 extra metadata entries.")
+        dict[str, str], MaxLen(10), Doc("Up to 10 extra metadata entries.")
     ]
     | None = None,
 ):
     """Read detectors once, tagging the run with a sample ID and metadata.
 
-    The parameters are described with ``doc()`` instead of a docstring section.
+    The parameters are described with ``Doc`` instead of a docstring section.
     """
     yield from bp.count(
         list(detectors), md={"sample_id": sample_id, **(metadata or {})}

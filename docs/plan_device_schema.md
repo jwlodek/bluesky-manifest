@@ -64,7 +64,7 @@ Each parameter has:
 | `type`        | [type expression](#type-expressions) | What it accepts.                                                                    |
 | `required`    | bool                       | True if it has no default.                                                                    |
 | `default`     | [value](#values)           | The default, if not required.                                                                 |
-| `description` | string                     | `Annotated[T, doc("...")]`, else the plan's docstring `Parameters` section.                   |
+| `description` | string                     | `Annotated[T, Doc("...")]`, else the plan's docstring `Parameters` section.                   |
 | `ui`          | UI hints                   | Optional.                                                                                     |
 
 See [`examples/plan_catalog.json`](examples/plan_catalog.json).
@@ -167,7 +167,7 @@ from bluesky_manifest import write_catalog
 write_catalog(get_ipython().user_ns, "catalog.yml")
 ```
 
-`Units`, `Inline`, `Excluding` and `Including` are in `bluesky_manifest`; the
+`Units`, `Doc`, `Inline`, `Excluding` and `Including` are in `bluesky_manifest`; the
 other constraints are
 [annotated-types](https://github.com/annotated-types/annotated-types):
 
@@ -178,7 +178,7 @@ other constraints are
 | `MinLen`, `MaxLen`, `Len`                | `string`                    | `min_length`, `max_length`                         |
 | `MinLen`, `MaxLen`, `Len`                | `sequence`, `mapping`       | `min_items`, `max_items`                           |
 | `re.compile(...)`, or anything with a `pattern` string (e.g. pydantic `StringConstraints`) | `string` | `pattern` |
-| `doc("...")`, or anything with a `documentation` string (e.g. `typing_extensions.Doc`) | parameters, record fields | `description`; takes precedence over docstrings |
+| `Doc("...")`, or anything with a `documentation` string (e.g. annotated-types' `doc()`, `typing_extensions.Doc`) | parameters, record fields | `description`; takes precedence over docstrings |
 
 Patterns are written as given. Keep to syntax that Python's `re` and
 ECMAScript (which JSON Schema uses) agree on, so every client reads them the
@@ -288,7 +288,7 @@ Each field has a `name`, `type`, `required`, `default`, `description` and
 - A field is required if it has neither a `default` nor a `default_factory`. A
   `default_factory`'s result is used as the default only if it can be
   represented as a value.
-- Field descriptions come from `Annotated[T, doc(...)]`, then
+- Field descriptions come from `Annotated[T, Doc(...)]`, then
   `field(metadata={"description": ...})`, then the dataclass docstring's
   `Attributes` section.
 - Records may nest, and may appear inside `sequence`, `optional` and `union`

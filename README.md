@@ -57,10 +57,10 @@ use `plan_catalog(namespace)` and `device_registry(namespace)`.
 ### Describing parameters
 
 Parameter types come from type hints. Units and constraints go in
-`typing.Annotated` metadata, with `bluesky_manifest.Units` and
-[annotated-types](https://github.com/annotated-types/annotated-types)
-(`Ge`, `Gt`, `Le`, `Lt`, `Interval`, `MultipleOf`, `MinLen`, `MaxLen`, `Len`,
-`doc`), plus `re.compile(...)` for string patterns. See
+`typing.Annotated` metadata, with `bluesky_manifest.Units` and `Doc` (a
+description), [annotated-types](https://github.com/annotated-types/annotated-types)
+(`Ge`, `Gt`, `Le`, `Lt`, `Interval`, `MultipleOf`, `MinLen`, `MaxLen`, `Len`),
+and `re.compile(...)` for string patterns. See
 [docs/plan_device_schema.md](docs/plan_device_schema.md#generating-types-from-python)
 for the full mapping:
 
@@ -238,7 +238,7 @@ rather than `__main__`. Between them they show:
 | `count_detectors` | a sequence of at least one `Readable` (`MinLen(1)`), integer and unit constraints |
 | `line_scan`       | a `Movable` device, required numbers, a keyword-only `Enum`        |
 | `list_scan`       | a length-limited list (`Len(2, 50)`) whose items have units and bounds |
-| `measure_sample`  | a regex `pattern` on a string, a size-limited `dict`, and `doc()` descriptions |
+| `measure_sample`  | a regex `pattern` on a string, a size-limited `dict`, and `Doc` descriptions |
 | `grid_scan`       | a dataclass parameter (`record`) holding a device class and devices |
 | `set_exposure`    | a concrete device class (`SimPointDetector`) and a `Literal`       |
 

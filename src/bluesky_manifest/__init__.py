@@ -8,6 +8,7 @@ models (from which :mod:`~bluesky_manifest.schema` generates the JSON Schema),
 """
 
 from bluesky_manifest.generate import (
+    Doc,
     Excluding,
     Including,
     Inline,
@@ -70,6 +71,7 @@ __all__ = [
     "RegistryDelta",
     "TopLevelDevice",
     "TypeExpr",
+    "Doc",
     "Excluding",
     "Including",
     "Inline",
