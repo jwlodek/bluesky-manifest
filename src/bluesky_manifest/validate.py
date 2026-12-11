@@ -1,10 +1,16 @@
 """Validate plan calls against the plan catalog.
 
-:func:`value_schema` turns a type expression into a JSON Schema (draft 2020-12)
-for its values, and :func:`call_schema` combines the parameters of a plan into a
-schema for a whole ``PlanCall``. A client in any language can check calls with
-these schemas and an off-the-shelf validator; :func:`validate_call` does it in
-Python with readable messages.
+:func:`call_model` turns a plan's parameters into a pydantic model of its
+arguments by name, so a Python client checks arguments by validating them::
+
+    Model = catalog["line_scan"].call_model(registry)
+    Model.model_validate({"detectors": [{"$device": "det"}], ...})
+
+Values are JSON, as in a ``PlanCall`` document, and are checked strictly: no
+``"5"`` for an int. :func:`call_schema` derives the JSON Schema of a whole
+``PlanCall`` from the same model, for clients in other languages, and
+:func:`validate_call` checks a ``PlanCall`` document and returns readable
+messages.
 
 Pass a :class:`~bluesky_manifest.DeviceRegistry` to restrict device values to
 the devices that satisfy each parameter. Without one, device paths are only
@@ -13,39 +19,381 @@ checked for the right form.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
+import json
+from collections.abc import Callable, Mapping
+from typing import Annotated, Any, Literal
 
-import jsonschema
-from jsonschema.exceptions import ValidationError, best_match
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    JsonValue,
+    Strict,
+    Tag,
+    TypeAdapter,
+    ValidationError,
+    WithJsonSchema,
+    create_model,
+    model_validator,
+)
+from pydantic_core import PydanticCustomError
 
 from bluesky_manifest.model import (
+    AnyType,
+    BooleanType,
     DeviceRegistry,
+    DeviceType,
+    EnumType,
+    IntegerType,
+    LiteralType,
+    MappingType,
+    NumberType,
+    OptionalType,
+    Parameter,
     PlanCatalog,
     PlanDescription,
+    PlanType,
+    RecordType,
+    SequenceType,
+    StringType,
+    TupleType,
     TypeExpr,
+    UnionType,
     Value,
+    as_type,
 )
+from bluesky_manifest.schema import DIALECT, tidy
 
-#: JSON Schema dialect of the generated schemas.
-DIALECT = "https://json-schema.org/draft/2020-12/schema"
-
+_CONFIG = ConfigDict(strict=True, extra="forbid", regex_engine="python-re")
 _DEVICE_PATH = (
     r"^[A-Za-z_][A-Za-z0-9_]*"
     r"(\.[A-Za-z_][A-Za-z0-9_]*|\[[0-9]+\]|\['[A-Za-z0-9_]+'\])*$"
 )
 _POSITIONAL = ("positional_only", "positional_or_keyword")
 _KEYWORD = ("positional_or_keyword", "keyword_only")
+# Union options are tagged so validation only tries the option a value is meant
+# for; the tags appear in error locations, and are dropped from messages.
+_TAG = "option:"
+_TAGS = ("$device", "$plan", "$record")
 
 
-def _copy(expr: TypeExpr, schema: dict[str, Any], keys: Mapping[str, str]):
-    for key, json_key in keys.items():
-        if key in expr:
-            schema[json_key] = expr[key]
+# -- Type expressions to pydantic types -----------------------------------------
+
+
+class _Types:
+    """Build the pydantic type of each type expression, with one registry."""
+
+    def __init__(self, registry: DeviceRegistry | None):
+        self.registry = registry
+        self.models: dict[str, type[BaseModel]] = {}
+        self.names: set[str] = set()
+
+    def __call__(self, expr: TypeExpr) -> Any:  # noqa: C901 - one case per kind
+        if isinstance(expr, NumberType):
+            # A float step isn't checked: 0.3 is not a binary multiple of 0.1.
+            limits = Field(
+                ge=expr.minimum,
+                le=expr.maximum,
+                gt=expr.exclusive_minimum,
+                lt=expr.exclusive_maximum,
+            )
+            return Annotated[float, limits]
+        if isinstance(expr, IntegerType):
+            limits = Field(ge=expr.minimum, le=expr.maximum, multiple_of=expr.step)
+            return Annotated[int, limits]
+        if isinstance(expr, BooleanType):
+            return bool
+        if isinstance(expr, StringType):
+            limits = Field(
+                min_length=expr.min_length,
+                max_length=expr.max_length,
+                pattern=expr.pattern,
+            )
+            return Annotated[str, limits]
+        if isinstance(expr, LiteralType):
+            return Literal[tuple(expr.values)]  # type: ignore[valid-type]
+        if isinstance(expr, EnumType):
+            return Literal[tuple(c.value for c in expr.choices)]  # type: ignore[valid-type]
+        if isinstance(expr, DeviceType):
+            return self._device(expr)
+        if isinstance(expr, PlanType):
+            name: Any = Literal[tuple(expr.names)] if expr.names else str  # type: ignore[valid-type]
+            return self._model("PlanRef", expr, {"name": (name, Field(alias="$plan"))})
+        if isinstance(expr, SequenceType):
+            limits = Field(min_length=expr.min_items, max_length=expr.max_items)
+            items = list[self(expr.items)]  # type: ignore[misc]
+            if expr.unique:
+                unique = Field(json_schema_extra={"uniqueItems": True})
+                return Annotated[items, limits, unique, AfterValidator(_unique)]
+            return Annotated[items, limits]
+        if isinstance(expr, TupleType):
+            # Strict tuples only accept tuples; JSON gives arrays.
+            items = (
+                tuple[tuple(self(i) for i in expr.items)] if expr.items else tuple[()]
+            )  # type: ignore[misc]
+            return Annotated[items, Strict(False)]
+        if isinstance(expr, MappingType):
+            key = Annotated[str, Field(pattern=r"^[^$]")]
+            limits = Field(min_length=expr.min_items, max_length=expr.max_items)
+            return Annotated[dict[key, self(expr.values)], limits]  # type: ignore[valid-type]
+        if isinstance(expr, UnionType | OptionalType):
+            return self._union(expr)
+        if isinstance(expr, RecordType):
+            return self._record(expr)
+        assert isinstance(expr, AnyType)
+        return JsonValue
+
+    def _model(
+        self,
+        name: str,
+        expr: TypeExpr,
+        fields: dict[str, Any],
+        validators: dict[str, Any] | None = None,
+        doc: str | None = None,
+    ) -> type[BaseModel]:
+        """Return a model of ``expr``, made once per distinct expression."""
+        key = expr.model_dump_json()
+        if key not in self.models:
+            unique, n = name, 1
+            while unique in self.names:
+                n += 1
+                unique = f"{name}{n}"
+            self.names.add(unique)
+            model = create_model(
+                unique,
+                __config__=_CONFIG,
+                __doc__=doc,
+                __validators__=validators,
+                **fields,
+            )
+            self.models[key] = model
+        return self.models[key]
+
+    def _device(self, expr: DeviceType) -> type[BaseModel]:
+        path: Any = Annotated[str, Field(pattern=_DEVICE_PATH)]
+        if self.registry is not None:
+            paths = self.registry.find(expr)
+            if paths:
+                path = Literal[tuple(paths)]  # type: ignore[valid-type]
+            else:
+                path = Annotated[
+                    str, AfterValidator(_no_device), WithJsonSchema({"enum": []})
+                ]
+        return self._model(
+            "DeviceRef",
+            expr,
+            {"path": (path, Field(alias="$device"))},
+            doc="A device, by its path in the registry.",
+        )
+
+    def _record(self, expr: RecordType) -> type[BaseModel]:
+        fields: dict[str, Any] = {
+            "record": (Literal[expr.name], Field(alias="$record"))
+        }
+        for f in expr.fields:
+            fields[_attribute(f.name)] = (self(f.type), _field(f.name, f.required, f))
+        return self._model(
+            expr.name.rsplit(".", 1)[-1],
+            expr,
+            fields,
+            validators={"check_record": model_validator(mode="before")(_check(expr))},
+            doc=expr.description,
+        )
+
+    def _union(self, expr: UnionType | OptionalType) -> Any:
+        options = _options(expr)
+        if len(options) == 1:
+            return self(options[0])
+        tagged = tuple(
+            Annotated[self(o), Tag(f"{_TAG}{i}")] for i, o in enumerate(options)
+        )
+        expected = " or ".join(
+            repr(t) for t in dict.fromkeys(t for o in options for t in _json_types(o))
+        )
+        return Annotated[
+            _union_of(tagged),
+            Discriminator(
+                _discriminator(options),
+                custom_error_type="union_type",
+                custom_error_message="is not of type {expected}",
+                custom_error_context={"expected": expected},
+            ),
+        ]
+
+
+def _union_of(options: tuple[Any, ...]) -> Any:
+    union = options[0]
+    for option in options[1:]:
+        union = union | option
+    return union
+
+
+def _attribute(name: str) -> str:
+    """Return the model attribute for ``name``; the alias is always ``name``."""
+    clashes = name.startswith(("model_", "_")) or hasattr(BaseModel, name)
+    return f"{name}_" if clashes or name == "record" else name
+
+
+def _field(name: str, required: bool, entry: Parameter | Any) -> Any:
+    if required:
+        return Field(alias=name)
+    if entry.has_default:
+        return Field(entry.default, alias=name)
+    # Left out: the plan or record supplies its own default.
+    return Field(default_factory=lambda: None, alias=name)
+
+
+def _options(expr: TypeExpr) -> list[TypeExpr]:
+    """Return the options of a union or optional type, flattened."""
+    if isinstance(expr, OptionalType):
+        return [LiteralType(kind="literal", values=[None]), *_options(expr.of)]
+    if isinstance(expr, UnionType):
+        return [o for option in expr.options for o in _options(option)]
+    return [expr]
+
+
+def _json_types(expr: TypeExpr) -> list[str]:
+    """Return the JSON types of the values ``expr`` accepts."""
+    if isinstance(expr, LiteralType | EnumType):
+        values = (
+            expr.values
+            if isinstance(expr, LiteralType)
+            else [c.value for c in expr.choices]
+        )
+        return list(dict.fromkeys(_json_type(v) for v in values))
+    if isinstance(expr, SequenceType | TupleType):
+        return ["array"]
+    if isinstance(expr, DeviceType | PlanType | RecordType | MappingType):
+        return ["object"]
+    return [expr.kind]
+
+
+def _json_type(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    return "array" if isinstance(value, list | tuple) else "object"
+
+
+def _fit(expr: TypeExpr, value: Any) -> int:
+    """Return how well ``value`` fits ``expr``: 2 meant for it, 1 maybe, 0 not."""
+    kind = _json_type(value)
+    if isinstance(expr, LiteralType | EnumType):
+        values = (
+            expr.values
+            if isinstance(expr, LiteralType)
+            else [c.value for c in expr.choices]
+        )
+        if any(_json_type(v) == kind and v == value for v in values):
+            return 2
+        return int(kind in _json_types(expr))
+    if isinstance(expr, NumberType):
+        return 2 if kind in ("number", "integer") else 0
+    if isinstance(expr, AnyType):
+        return 1
+    if kind != "object":
+        return 2 if kind in _json_types(expr) else 0
+    tags = {t for t in _TAGS if t in value}
+    if isinstance(expr, DeviceType | PlanType):
+        return 2 if f"${expr.kind}" in tags else 0
+    if isinstance(expr, RecordType):
+        if value.get("$record") == expr.name:
+            return 2
+        return int(not tags - {"$record"})
+    if isinstance(expr, MappingType):
+        return 1 if tags else 2
+    return 0
+
+
+def _discriminator(options: list[TypeExpr]) -> Callable[[Any], str | None]:
+    def choose(value: Any) -> str | None:
+        fits = [_fit(o, value) for o in options]
+        best = max(fits)
+        return f"{_TAG}{fits.index(best)}" if best else None
+
+    return choose
+
+
+def _check(expr: RecordType) -> Callable[[Any], Any]:
+    def check(value: Any) -> Any:
+        if isinstance(value, dict):
+            given = value.get("$record")
+            if given is None:
+                raise PydanticCustomError(
+                    "record_untagged",
+                    "expected a {record} record, got a plain object (no '$record')",
+                    {"record": expr.name},
+                )
+            if given != expr.name:
+                raise PydanticCustomError(
+                    "record_type",
+                    "expected a {record} record, not {given}",
+                    {"record": expr.name, "given": repr(given)},
+                )
+        return value
+
+    return check
+
+
+def _unique(items: list[Any]) -> list[Any]:
+    encoded = [json.dumps(i, sort_keys=True) for i in items]
+    if len(set(encoded)) != len(encoded):
+        raise PydanticCustomError("unique", "has duplicate items")
+    return items
+
+
+def _no_device(path: str) -> str:
+    raise PydanticCustomError("no_device", "no device in the registry fits")
+
+
+# -- Public API -------------------------------------------------------------------
+
+
+def call_model(
+    plan: PlanDescription, registry: DeviceRegistry | None = None
+) -> type[BaseModel]:
+    """Return a pydantic model of ``plan``'s arguments, by parameter name.
+
+    Validating a dict of JSON values with it checks every argument's type,
+    bounds, lengths, patterns and choices, that required arguments are given,
+    and that there are no unknown ones. A ``*args`` parameter takes a list and
+    a ``**kwargs`` parameter a dict. Fields are named after the parameters
+    (with ``_`` appended to the few that clash with ``BaseModel``, e.g. ``json``).
+
+    Parameters
+    ----------
+    plan : PlanDescription
+        The plan being called.
+    registry : DeviceRegistry, optional
+        If given, device arguments must be devices that satisfy the parameter.
+    """
+    types = _Types(registry)
+    fields: dict[str, Any] = {}
+    for p in plan.parameters:
+        annotation = types(p.type)
+        attribute = _attribute(p.name)
+        if p.kind == "var_positional":
+            fields[attribute] = (list[annotation], Field([], alias=p.name))  # type: ignore[valid-type]
+        elif p.kind == "var_keyword":
+            fields[attribute] = (dict[str, annotation], Field({}, alias=p.name))  # type: ignore[valid-type]
+        else:
+            fields[attribute] = (annotation, _field(p.name, p.required, p))
+    return create_model(
+        plan.name, __config__=_CONFIG, __doc__=plan.description, **fields
+    )
 
 
 def value_schema(
-    expr: TypeExpr, registry: DeviceRegistry | None = None
+    expr: TypeExpr | Mapping[str, Any], registry: DeviceRegistry | None = None
 ) -> dict[str, Any]:
     """Return the JSON Schema of the values that type expression ``expr`` accepts.
 
@@ -56,113 +404,9 @@ def value_schema(
     registry : DeviceRegistry, optional
         If given, ``device`` values must be the path of a device that satisfies
         the type.
-
-    Notes
-    -----
-    A number's ``step`` is not checked: ``multipleOf`` on floats fails on
-    rounding (``0.3`` is not a multiple of ``0.1`` in binary). An integer's is.
     """
-    kind = expr.get("kind")
-    schema: dict[str, Any]
-    if kind == "number":
-        schema = {"type": "number"}
-        _copy(
-            expr,
-            schema,
-            {
-                "minimum": "minimum",
-                "maximum": "maximum",
-                "exclusive_minimum": "exclusiveMinimum",
-                "exclusive_maximum": "exclusiveMaximum",
-            },
-        )
-    elif kind == "integer":
-        schema = {"type": "integer"}
-        _copy(
-            expr,
-            schema,
-            {"minimum": "minimum", "maximum": "maximum", "step": "multipleOf"},
-        )
-    elif kind == "boolean":
-        schema = {"type": "boolean"}
-    elif kind == "string":
-        schema = {"type": "string"}
-        _copy(
-            expr,
-            schema,
-            {
-                "min_length": "minLength",
-                "max_length": "maxLength",
-                "pattern": "pattern",
-            },
-        )
-    elif kind == "literal":
-        schema = {"enum": list(expr["values"])}
-    elif kind == "enum":
-        schema = {"enum": [c["value"] for c in expr["choices"]]}
-    elif kind == "device":
-        path: dict[str, Any] = {"type": "string", "pattern": _DEVICE_PATH}
-        if registry is not None:
-            path["enum"] = registry.find(expr)
-        schema = _tagged("$device", path)
-    elif kind == "plan":
-        name: dict[str, Any] = {"type": "string"}
-        if "names" in expr:
-            name["enum"] = list(expr["names"])
-        schema = _tagged("$plan", name)
-    elif kind == "sequence":
-        schema = {"type": "array", "items": value_schema(expr["items"], registry)}
-        _copy(
-            expr,
-            schema,
-            {"min_items": "minItems", "max_items": "maxItems", "unique": "uniqueItems"},
-        )
-    elif kind == "tuple":
-        items = [value_schema(i, registry) for i in expr["items"]]
-        schema = {
-            "type": "array",
-            "prefixItems": items,
-            "items": False,
-            "minItems": len(items),
-        }
-    elif kind == "mapping":
-        schema = {
-            "type": "object",
-            "propertyNames": {"pattern": "^[^$]"},
-            "additionalProperties": value_schema(expr["values"], registry),
-        }
-        _copy(
-            expr, schema, {"min_items": "minProperties", "max_items": "maxProperties"}
-        )
-    elif kind == "union":
-        schema = {"anyOf": [value_schema(o, registry) for o in expr["options"]]}
-    elif kind == "optional":
-        schema = {"anyOf": [{"type": "null"}, value_schema(expr["of"], registry)]}
-    elif kind == "record":
-        properties: dict[str, Any] = {"$record": {"const": expr["name"]}}
-        required = ["$record"]
-        for f in expr["fields"]:
-            properties[f["name"]] = value_schema(f["type"], registry)
-            if f["required"]:
-                required.append(f["name"])
-        schema = {
-            "type": "object",
-            "properties": properties,
-            "required": required,
-            "additionalProperties": False,
-        }
-    else:  # "any", or a kind from a newer schema version.
-        schema = {}
-    return schema
-
-
-def _tagged(tag: str, value: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "type": "object",
-        "properties": {tag: value},
-        "required": [tag],
-        "additionalProperties": False,
-    }
+    annotation = _Types(registry)(as_type(expr))
+    return tidy(TypeAdapter(annotation).json_schema(ref_template="#/$defs/{model}"))
 
 
 def call_schema(
@@ -170,9 +414,9 @@ def call_schema(
 ) -> dict[str, Any]:
     """Return the JSON Schema of a valid ``PlanCall`` of ``plan``.
 
-    It checks every argument's value, that every required parameter is given
-    exactly once (by position or by keyword), and that there are no unknown
-    arguments.
+    It is :func:`call_model`'s schema, rearranged into ``args`` and ``kwargs``:
+    it also checks that every required parameter is given exactly once (by
+    position or by keyword), and that there are no unknown arguments.
 
     Parameters
     ----------
@@ -181,6 +425,9 @@ def call_schema(
     registry : DeviceRegistry, optional
         If given, device arguments must be devices that satisfy the parameter.
     """
+    model = call_model(plan, registry)
+    generated = tidy(model.model_json_schema(ref_template="#/$defs/{model}"))
+    properties = generated["properties"]
     params = plan.parameters
     positional = [p for p in params if p.kind in _POSITIONAL]
     keyword = [p for p in params if p.kind in _KEYWORD]
@@ -189,14 +436,14 @@ def call_schema(
 
     args: dict[str, Any] = {
         "type": "array",
-        "prefixItems": [value_schema(p.type, registry) for p in positional],
-        "items": value_schema(var_args.type, registry) if var_args else False,
+        "prefixItems": [properties[p.name] for p in positional],
+        "items": properties[var_args.name]["items"] if var_args else False,
     }
     kwargs: dict[str, Any] = {
         "type": "object",
-        "properties": {p.name: value_schema(p.type, registry) for p in keyword},
+        "properties": {p.name: properties[p.name] for p in keyword},
         "additionalProperties": (
-            value_schema(var_kwargs.type, registry) if var_kwargs else False
+            properties[var_kwargs.name]["additionalProperties"] if var_kwargs else False
         ),
     }
 
@@ -235,6 +482,8 @@ def call_schema(
     }
     if rules:
         schema["allOf"] = rules
+    if "$defs" in generated:
+        schema["$defs"] = generated["$defs"]
     return schema
 
 
@@ -245,8 +494,9 @@ def validate_call(
 ) -> list[str]:
     """Return what is wrong with ``PlanCall`` ``call``; an empty list if nothing.
 
-    The checks are those of :func:`call_schema`. Messages name the argument,
-    e.g. ``"positions[3]: 12.0 is greater than the maximum of 10"``.
+    Positional arguments are matched to parameter names, then validated with
+    :func:`call_model`. Messages name the argument, e.g.
+    ``"positions[3]: 12.0 is greater than the maximum of 10"``.
 
     Parameters
     ----------
@@ -264,81 +514,39 @@ def validate_call(
     errors = _structure_errors(plan, call)
     if errors:
         return errors
-    validator = jsonschema.Draft202012Validator(call_schema(plan, registry))
-    messages = [
-        f"{_label(plan, path)}: {message}"
-        for error in validator.iter_errors(call)
-        for path, message in _leaves(error)
-    ]
-    return list(dict.fromkeys(messages))
+    try:
+        call_model(plan, registry).model_validate(_bind(plan, call))
+    except ValidationError as error:
+        var_kwargs = {p.name for p in plan.parameters if p.kind == "var_keyword"}
+        messages = [_message(e, var_kwargs) for e in error.errors()]
+        return list(dict.fromkeys(messages))
+    return []
 
 
-def _leaves(error: ValidationError) -> list[tuple[list[Any], str]]:
-    """Return ``(path, message)`` for each problem behind ``error``.
-
-    For an ``anyOf`` (a union or optional value), report the errors of the
-    option the value was meant for, rather than "is not valid under any of the
-    given schemas": among the options whose type the value has, the one with
-    the fewest errors. If the value has none of the options' types, say so.
-    """
-    if not error.context:
-        return [_message(error)]
-    options: dict[Any, list[ValidationError]] = {}
-    for e in error.context:
-        options.setdefault(e.relative_schema_path[0], []).append(e)
-    typed = [
-        errors
-        for errors in options.values()
-        if not any(e.validator == "type" and not e.relative_path for e in errors)
-    ]
-    if typed:
-        chosen = min(typed, key=len)
-        return [leaf for e in chosen for leaf in _leaves(e)]
-    types = [
-        e.validator_value
-        for errors in options.values()
-        for e in errors
-        if e.validator == "type" and not e.relative_path
-    ]
-    if len(types) == len(options):
-        names = " or ".join(repr(t) for t in types)
-        message = f"{_short_repr(error.instance)} is not of type {names}"
-        return [(list(error.absolute_path), message)]
-    best = best_match(error.context)
-    return [(list(best.absolute_path), _shorten(best))]
+# -- Calls and messages ---------------------------------------------------------
 
 
-def _message(error: ValidationError) -> tuple[list[Any], str]:
-    """Return ``(path, message)`` for an error with no sub-errors."""
-    path = list(error.absolute_path)
-    if "propertyNames" in error.relative_schema_path:
-        return path, f"key {error.instance!r} may not start with '$'"
-    if error.validator == "required" and isinstance(error.schema, dict):
-        record = error.schema.get("properties", {}).get("$record", {}).get("const")
-        if record is not None and "$record" not in error.instance:
-            return (
-                path,
-                f"expected a {record} record, got a plain object (no '$record')",
-            )
-    if error.validator == "const" and path[-1:] == ["$record"]:
-        return path[:-1], (
-            f"expected a {error.validator_value} record, not {error.instance!r}"
-        )
-    return path, _shorten(error)
-
-
-def _short_repr(value: Any, limit: int = 60) -> str:
-    text = repr(value)
-    return text if len(text) <= limit else f"{text[: limit - 5]}...{text[-1]}"
-
-
-def _shorten(error: ValidationError) -> str:
-    """Return the message of ``error``, with a long value abbreviated."""
-    return error.message.replace(repr(error.instance), _short_repr(error.instance))
+def _bind(plan: PlanDescription, call: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the arguments of ``call`` by parameter name."""
+    args = list(call.get("args", []))
+    params = plan.parameters
+    positional = [p for p in params if p.kind in _POSITIONAL]
+    bound = {p.name: a for p, a in zip(positional, args, strict=False)}
+    var_args = next((p for p in params if p.kind == "var_positional"), None)
+    if var_args is not None:
+        bound[var_args.name] = args[len(positional) :]
+    var_kwargs = next((p for p in params if p.kind == "var_keyword"), None)
+    keyword = {p.name for p in params if p.kind in _KEYWORD}
+    for key, value in call.get("kwargs", {}).items():
+        if key in keyword or var_kwargs is None:
+            bound[key] = value
+        else:
+            bound.setdefault(var_kwargs.name, {})[key] = value
+    return bound
 
 
 def _structure_errors(plan: PlanDescription, call: Mapping[str, Any]) -> list[str]:
-    """Check the shape of a call, so the schema's errors are about values only."""
+    """Check the shape of a call, so the model's errors are about values only."""
     args = call.get("args", [])
     kwargs = call.get("kwargs", {})
     if not isinstance(args, list):
@@ -368,20 +576,88 @@ def _structure_errors(plan: PlanDescription, call: Mapping[str, Any]) -> list[st
     return errors
 
 
-def _label(plan: PlanDescription, path: list[Any]) -> str:
-    """Name the argument at JSON ``path`` of a call, e.g. ``setup.detectors[0]``."""
-    if len(path) < 2 or path[0] not in ("args", "kwargs"):
-        return "call"
-    if path[0] == "args":
-        positional = [p for p in plan.parameters if p.kind in _POSITIONAL]
-        index = path[1]
-        if index < len(positional):
-            label = positional[index].name
-        else:
-            var_args = next(p for p in plan.parameters if p.kind == "var_positional")
-            label = f"{var_args.name}[{index - len(positional)}]"
+_TYPE_ERRORS = {
+    "int_type": "integer",
+    "float_type": "number",
+    "string_type": "string",
+    "bool_type": "boolean",
+    "list_type": "array",
+    "tuple_type": "array",
+    "dict_type": "object",
+    "model_type": "object",
+    "model_attributes_type": "object",
+    "none_required": "null",
+}
+
+
+def _message(error: Any, var_kwargs: set[str]) -> str:
+    """Return ``"<argument>: <problem>"`` for one pydantic error."""
+    loc = [s for s in error["loc"] if not (isinstance(s, str) and s.startswith(_TAG))]
+    kind = error["type"]
+    ctx = error.get("ctx") or {}
+    value = _short_repr(error["input"])
+    ctx = {k: _number(v) for k, v in ctx.items()}
+    if loc[-1:] == ["[key]"]:
+        loc, text = loc[:-2], f"key {error['input']!r} may not start with '$'"
+    elif kind in _TYPE_ERRORS:
+        text = f"{value} is not of type {_TYPE_ERRORS[kind]!r}"
+    elif kind == "union_type":
+        text = f"{value} is not of type {ctx['expected']}"
+    elif kind == "literal_error":
+        text = f"{value} is not {ctx['expected']}"
+    elif kind == "greater_than_equal":
+        text = f"{value} is less than the minimum of {ctx['ge']}"
+    elif kind == "less_than_equal":
+        text = f"{value} is greater than the maximum of {ctx['le']}"
+    elif kind == "greater_than":
+        text = f"{value} is less than or equal to the minimum of {ctx['gt']}"
+    elif kind == "less_than":
+        text = f"{value} is greater than or equal to the maximum of {ctx['lt']}"
+    elif kind == "multiple_of":
+        text = f"{value} is not a multiple of {ctx['multiple_of']}"
+    elif kind == "string_pattern_mismatch":
+        text = f"{value} does not match {ctx['pattern']!r}"
+    elif kind in ("too_short", "string_too_short") and ctx.get("min_length") == 1:
+        text = f"{value} should be non-empty"
+    elif kind == "too_short":
+        text = f"{value} has fewer than {ctx['min_length']} items"
+    elif kind == "too_long":
+        text = f"{value} has more than {ctx['max_length']} items"
+    elif kind == "string_too_short":
+        text = f"{value} is shorter than {ctx['min_length']} characters"
+    elif kind == "string_too_long":
+        text = f"{value} is longer than {ctx['max_length']} characters"
+    elif kind == "missing":
+        text = "missing required field"
+    elif kind == "extra_forbidden":
+        text = "unexpected field"
     else:
-        label = str(path[1])
-    for step in path[2:]:
-        label += f"[{step}]" if isinstance(step, int) else f".{step}"
+        text = error["msg"]
+    if len(loc) > 1 and loc[0] in var_kwargs:
+        loc = loc[1:]
+    return f"{_label(loc)}: {text}" if loc else text
+
+
+def _label(loc: list[Any]) -> str:
+    """Name the argument at ``loc``, e.g. ``setup.detectors[0]``."""
+    label = str(loc[0])
+    for step in loc[1:]:
+        if isinstance(step, int):
+            label += f"[{step}]"
+        elif step.isidentifier() or step.startswith("$"):
+            label += f".{step}"
+        else:
+            label += f"[{step!r}]"
     return label
+
+
+def _number(value: Any) -> Any:
+    """Return a bound as written: pydantic makes a float's bounds floats."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
+def _short_repr(value: Any, limit: int = 60) -> str:
+    text = repr(value)
+    return text if len(text) <= limit else f"{text[: limit - 5]}...{text[-1]}"

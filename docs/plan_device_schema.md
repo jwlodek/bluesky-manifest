@@ -10,9 +10,10 @@ inspect Python objects directly: `isinstance` checks, the device tree,
 JSON, so a client can behave the same way whether the plans run in process or
 on a remote server.
 
-The JSON Schema is
+The format is defined by the pydantic models in `bluesky_manifest.model`. The
+JSON Schema,
 [`plan_device_catalog.schema.json`](../src/bluesky_manifest/schemas/plan_device_catalog.schema.json)
-(draft 2020-12).
+(draft 2020-12), is generated from them with `uv run bluesky-manifest-schema`.
 
 ## Design
 
@@ -193,8 +194,10 @@ See [`examples/plan_call.json`](examples/plan_call.json).
 
 ### Validating a call
 
-`bluesky_manifest.validate` turns type expressions into JSON Schemas (draft
-2020-12), so any client can check a `PlanCall` with an off-the-shelf validator:
+`bluesky_manifest.validate` turns a plan's parameters into a pydantic model,
+`call_model(plan, registry)`, that validates the arguments by name, strictly as
+JSON (no `"5"` for a number). Its JSON Schema (draft 2020-12) lets any client
+check a `PlanCall` with an off-the-shelf validator:
 
 | Type expression                     | JSON Schema                                                         |
 | ----------------------------------- | ------------------------------------------------------------------- |
@@ -207,15 +210,16 @@ See [`examples/plan_call.json`](examples/plan_call.json).
 | `sequence`                          | `array`, `items`, `minItems`, `maxItems`, `uniqueItems`             |
 | `tuple`                             | `array` with `prefixItems`                                          |
 | `mapping`                           | `object`, `additionalProperties`, `minProperties`, `maxProperties`  |
-| `union`, `optional`                 | `anyOf` (with `null` for `optional`)                                |
+| `union`, `optional`                 | `anyOf` (with `null` for `optional`); in Python, only the option the value is meant for is checked, so errors are about that option |
 | `record`                            | `object` with `$record` fixed to the record's name and a property per field |
 | `any`                               | `{}`                                                                |
 
-`call_schema(plan, registry)` combines these into the schema of a whole call:
-positional arguments in `args` (`prefixItems`), keyword arguments in `kwargs`,
-each required parameter given exactly once, and nothing unknown.
-`validate_call(catalog, call, registry)` applies it and names the argument in
-each message, e.g. `positions[1]: 12 is greater than the maximum of 10`.
+`call_schema(plan, registry)` rearranges the model's schema into the schema of
+a whole call: positional arguments in `args` (`prefixItems`), keyword arguments
+in `kwargs`, each required parameter given exactly once, and nothing unknown.
+`validate_call(catalog, call, registry)` matches positional arguments to
+parameter names, validates them with the model, and names the argument in each
+message, e.g. `positions[1]: 12 is greater than the maximum of 10`.
 
 A number's `step` is not checked, since `multipleOf` on floats fails on
 rounding errors. A server should validate every call it receives, even if the

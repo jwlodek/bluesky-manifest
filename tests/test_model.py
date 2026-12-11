@@ -1,4 +1,5 @@
 import enum
+import json
 from collections.abc import Sequence
 from typing import Any
 
@@ -7,11 +8,14 @@ import pytest
 from bluesky.protocols import Movable
 from ophyd_async.core import Device, DeviceVector, init_devices, soft_signal_rw
 from ophyd_async.sim import SimMotor
+from pydantic import ValidationError
 
 from bluesky_manifest import (
     NO_DEFAULT,
+    SCHEMA_PATH,
     DeviceRegistry,
     PlanCatalog,
+    catalog_schema,
     load_catalog,
     write_catalog,
 )
@@ -70,6 +74,53 @@ def catalog(namespace):
 def test_documents_round_trip(catalog, registry):
     assert PlanCatalog.from_dict(catalog.to_dict()) == catalog
     assert DeviceRegistry.from_dict(registry.to_dict()) == registry
+
+
+def test_documents_keep_only_the_keys_they_were_given(catalog):
+    entry = catalog["scan"].to_dict()
+    assert "gui_supported" not in entry
+    assert "default" not in entry["parameters"][0]
+    assert catalog.to_dict()["schema_version"] == 1
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        {"revision": 0, "plans": {"p": {"name": "p", "parameters": []}}, "x": 1},
+        {
+            "revision": 0,
+            "plans": {
+                "p": {
+                    "name": "p",
+                    "parameters": [
+                        {
+                            "name": "a",
+                            "kind": "keyword_only",
+                            "type": {"kind": "number", "minimum": "0"},
+                            "required": True,
+                        }
+                    ],
+                }
+            },
+        },
+    ],
+)
+def test_malformed_documents_are_rejected_on_load(document):
+    with pytest.raises(ValidationError):
+        PlanCatalog.from_dict(document)
+
+
+def test_aliases_are_only_allowed_on_top_level_devices():
+    node = {"classes": ["x.Device"], "protocols": []}
+    with pytest.raises(ValidationError):
+        DeviceRegistry.from_dict(
+            {"devices": {"d": {**node, "children": {"c": {**node, "aliases": ["y"]}}}}}
+        )
+
+
+def test_committed_schema_is_generated_from_the_models():
+    # Regenerate with: uv run bluesky-manifest-schema
+    assert json.loads(SCHEMA_PATH.read_text()) == catalog_schema()
 
 
 def test_registry_resolves_paths_aliases_and_indexes(registry):

@@ -46,6 +46,7 @@ from bluesky_manifest.examples.sim_beamline import (  # noqa: F401
     measure_sample,
     set_exposure,
 )
+from bluesky_manifest.model import RecordType
 
 # The RunEngine owns the event loop the ophyd-async devices connect in.
 RE = RunEngine()
@@ -83,7 +84,9 @@ def calls(catalog: PlanCatalog) -> list[tuple[str, dict[str, Value]]]:
     arguments are given by value, and the record's name is read from the type
     of the plan's ``setup`` parameter in the catalog.
     """
-    grid_setup = catalog["grid_scan"].parameter("setup").type["name"]
+    setup_type = catalog["grid_scan"].parameter("setup").type
+    assert isinstance(setup_type, RecordType)
+    grid_setup = setup_type.name
     return [
         # Valid calls.
         (

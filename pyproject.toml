@@ -18,8 +18,12 @@ dependencies = [
     "docstring-parser",
     "jsonschema",
     "numpy",
+    "pydantic>=2.12",
     "pyyaml",
 ]
+
+[project.scripts]
+bluesky-manifest-schema = "bluesky_manifest.schema:main"
 
 [project.optional-dependencies]
 examples = ["ophyd-async[sim]"]

@@ -57,6 +57,7 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "ophyd-async" },
+    { name = "pydantic" },
     { name = "pyyaml" },
 ]
 
@@ -82,6 +83,7 @@ requires-dist = [
     { name = "numpy" },
     { name = "ophyd-async" },
     { name = "ophyd-async", extras = ["sim"], marker = "extra == 'examples'" },
+    { name = "pydantic", specifier = ">=2.12" },
     { name = "pyyaml" },
 ]
 provides-extras = ["examples"]

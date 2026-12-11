@@ -1,9 +1,11 @@
-"""Typed views of the plan catalog and device registry documents, with lookups.
+"""Pydantic models of the plan catalog and device registry documents.
 
-:class:`PlanCatalog` and :class:`DeviceRegistry` wrap the ``PlanCatalog`` and
-``DeviceRegistry`` documents of ``docs/plan_device_schema.md``. They need no
-devices or control-system packages, so a remote client can use them on documents
-it receives; :meth:`PlanCatalog.from_namespace` and
+:class:`PlanCatalog`, :class:`DeviceRegistry`, :class:`RegistryDelta` and
+:class:`PlanCall` are the four documents of ``docs/plan_device_schema.md``.
+Loading a document validates it; the published JSON Schema is generated from
+these models (see :mod:`bluesky_manifest.schema`). They need no devices or
+control-system packages, so a remote client can use them on documents it
+receives; :meth:`PlanCatalog.from_namespace` and
 :meth:`DeviceRegistry.from_namespace` build them from a local namespace.
 """
 
@@ -11,19 +13,19 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, TypeAlias
+from typing import Annotated, Any, Literal
 
 import yaml
-
-#: A type expression; see ``docs/plan_device_schema.md``.
-TypeExpr = dict[str, Any]
-
-#: A parameter or field value in a document: JSON, with devices, plans and
-#: records as tagged objects (``{"$device": path}``, ``{"$plan": name}``,
-#: ``{"$record": name, <field>: <value>, ...}``).
-Value: TypeAlias = "None | bool | int | float | str | list[Value] | dict[str, Value]"
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    TypeAdapter,
+    WithJsonSchema,
+)
 
 SCHEMA_VERSION = 1
 
@@ -39,90 +41,323 @@ class _NoDefault:
 #: The default of a parameter or field that has none.
 NO_DEFAULT: Any = _NoDefault()
 
+Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
+QualifiedName = Annotated[
+    str,
+    StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$"),
+]
+#: Name of a bluesky protocol, e.g. ``Readable`` or ``Movable``.
+Protocol = Annotated[str, StringConstraints(min_length=1)]
+Revision = Annotated[int, Field(ge=0)]
+#: A JSON number; integers stay integers, as written.
+Number = Annotated[int | float, WithJsonSchema({"type": "number"})]
 
-def _optional(source: Mapping[str, Any], *keys: str) -> dict[str, Any]:
-    return {k: source[k] for k in keys if k in source}
+#: A parameter or field value in a document: JSON, with devices, plans and
+#: records as tagged objects (``{"$device": path}``, ``{"$plan": name}``,
+#: ``{"$record": name, <field>: <value>, ...}``).
+Value = Annotated[JsonValue, WithJsonSchema({"allOf": [{"$ref": "#/$defs/Value"}]})]
 
-
-def _drop_none(entries: Mapping[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in entries.items() if v is not None}
-
-
-def device_types(expr: TypeExpr) -> list[TypeExpr]:
-    """Return every ``device`` type in ``expr``, at any depth (including records)."""
-    kind = expr.get("kind")
-    if kind == "device":
-        return [expr]
-    found = []
-    for key in ("of", "values"):
-        if isinstance(expr.get(key), dict):
-            found += device_types(expr[key])
-    items = expr.get("items")
-    for item in items if isinstance(items, list) else [items] if items else []:
-        found += device_types(item)
-    for option in expr.get("options", []):
-        found += device_types(option)
-    for f in expr.get("fields", []):
-        found += device_types(f["type"])
-    return found
+# NO_DEFAULT is never serialized: a parameter or field without one leaves it out.
+_DEFAULT: Any = Field(
+    default_factory=lambda: NO_DEFAULT, exclude_if=lambda v: v is NO_DEFAULT
+)
 
 
-# -- Plans --------------------------------------------------------------------
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    @classmethod
+    def from_dict(cls, document: Mapping[str, Any]):
+        """Return the model of ``document``, validating it."""
+        return cls.model_validate(document)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return the document, with only the keys that were given."""
+        return self.model_dump(mode="json", by_alias=True, exclude_unset=True)
 
 
-@dataclass(frozen=True)
-class Parameter:
-    """A plan parameter."""
+class UiHints(BaseModel):
+    """Presentation hints; clients may ignore any of them."""
 
-    name: str
-    kind: str
+    model_config = ConfigDict(extra="allow", frozen=True, strict=True)
+
+    label: str | None = None
+    group: str | None = None
+    order: int | None = None
+    widget: str | None = Field(
+        None, description="Preferred editor, e.g. 'slider', 'spinbox', 'file'."
+    )
+    hidden: bool = False
+    advanced: bool = False
+
+
+# -- Type expressions ---------------------------------------------------------
+
+
+class NumberType(_Model):
+    """A float, as ``float``."""
+
+    kind: Literal["number"]
+    units: str | None = None
+    minimum: Number | None = None
+    maximum: Number | None = None
+    exclusive_minimum: Number | None = None
+    exclusive_maximum: Number | None = None
+    step: Annotated[Number, Field(gt=0)] | None = Field(
+        None, description="Increment for editors; not enforced."
+    )
+    precision: Annotated[int, Field(ge=0)] | None = None
+
+
+class IntegerType(_Model):
+    """An integer, as ``int``."""
+
+    kind: Literal["integer"]
+    units: str | None = None
+    minimum: int | None = None
+    maximum: int | None = None
+    step: Annotated[int, Field(ge=1)] | None = None
+
+
+class BooleanType(_Model):
+    """A boolean, as ``bool``."""
+
+    kind: Literal["boolean"]
+
+
+class StringType(_Model):
+    """A string, as ``str``."""
+
+    kind: Literal["string"]
+    min_length: Annotated[int, Field(ge=0)] | None = None
+    max_length: Annotated[int, Field(ge=0)] | None = None
+    pattern: str | None = Field(
+        None, description="Regular expression the value must match."
+    )
+
+
+class LiteralType(_Model):
+    """One of a few fixed values, as ``typing.Literal``."""
+
+    kind: Literal["literal"]
+    values: Annotated[list[str | int | float | bool | None], Field(min_length=1)]
+
+
+class EnumChoice(_Model):
+    """A member of an :class:`EnumType`."""
+
+    value: str | int | float | bool = Field(description="What is passed to the plan.")
+    label: str | None = Field(None, description="Shown to the user; else the value.")
+    description: str | None = None
+
+
+class EnumType(_Model):
+    """An ``Enum`` subclass; the plan is passed a choice's value."""
+
+    kind: Literal["enum"]
+    name: QualifiedName
+    choices: Annotated[list[EnumChoice], Field(min_length=1)]
+
+
+class DeviceType(_Model):
+    """A device with every listed protocol and, if any, one of the listed classes."""
+
+    kind: Literal["device"]
+    protocols: list[Protocol] = []
+    classes: list[QualifiedName] = []
+    signals: bool = Field(False, description="True to also accept bare signals.")
+
+
+class PlanType(_Model):
+    """A plan from the catalog, passed by name."""
+
+    kind: Literal["plan"]
+    names: list[str] | None = Field(
+        None, description="Allowed plan names; all plans if omitted."
+    )
+
+
+class SequenceType(_Model):
+    """A list, as ``list[T]`` or ``Sequence[T]``; ``unique`` for sets."""
+
+    kind: Literal["sequence"]
+    items: TypeExpr
+    min_items: Annotated[int, Field(ge=0)] | None = None
+    max_items: Annotated[int, Field(ge=0)] | None = None
+    unique: bool = False
+
+
+class TupleType(_Model):
+    """Fixed length, positionally typed, as ``tuple[int, float]``."""
+
+    kind: Literal["tuple"]
+    items: list[TypeExpr]
+
+
+class MappingType(_Model):
+    """String keys to values, as ``dict[str, T]``."""
+
+    kind: Literal["mapping"]
+    values: TypeExpr
+    min_items: Annotated[int, Field(ge=0)] | None = None
+    max_items: Annotated[int, Field(ge=0)] | None = None
+
+
+class UnionType(_Model):
+    """Any one of the options, as ``A | B``."""
+
+    kind: Literal["union"]
+    options: Annotated[list[TypeExpr], Field(min_length=2)]
+
+
+class OptionalType(_Model):
+    """The type, or null."""
+
+    kind: Literal["optional"]
+    of: TypeExpr
+
+
+class RecordField(_Model):
+    """A record field: like a parameter, but always passed by keyword."""
+
+    name: Identifier
     type: TypeExpr
     required: bool
-    default: Any = NO_DEFAULT
+    default: Value = _DEFAULT
     description: str | None = None
-    ui: dict[str, Any] | None = None
+    ui: UiHints | None = None
 
     @property
     def has_default(self) -> bool:
         """Whether the catalog gives a default; ``None`` is a valid default."""
-        return self.default is not NO_DEFAULT
-
-    @classmethod
-    def from_dict(cls, entry: Mapping[str, Any]) -> Parameter:
-        """Return the parameter of a catalog ``Parameter`` entry."""
-        return cls(
-            entry["name"],
-            entry["kind"],
-            entry["type"],
-            entry["required"],
-            entry.get("default", NO_DEFAULT),
-            entry.get("description"),
-            entry.get("ui"),
-        )
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return the catalog ``Parameter`` entry."""
-        entry = {
-            "name": self.name,
-            "kind": self.kind,
-            "type": self.type,
-            "required": self.required,
-        }
-        if self.has_default:
-            entry["default"] = self.default
-        return entry | _drop_none({"description": self.description, "ui": self.ui})
+        return "default" in self.model_fields_set
 
 
-@dataclass(frozen=True)
-class PlanDescription:
+class RecordType(_Model):
+    """A dataclass (or similar), built from keyword arguments."""
+
+    kind: Literal["record"]
+    name: QualifiedName
+    description: str | None = None
+    fields: list[RecordField]
+
+
+class AnyType(_Model):
+    """Anything; a form can't build it."""
+
+    kind: Literal["any"]
+    python: str | None = Field(None, description="The Python annotation, to show.")
+
+
+#: The type expression models, as named in the JSON Schema.
+TYPE_MODELS: tuple[type[_Model], ...] = (
+    NumberType,
+    IntegerType,
+    BooleanType,
+    StringType,
+    LiteralType,
+    EnumType,
+    DeviceType,
+    PlanType,
+    SequenceType,
+    TupleType,
+    MappingType,
+    UnionType,
+    OptionalType,
+    RecordType,
+    AnyType,
+)
+
+#: A parameter, field or setpoint type, as a tree; ``kind`` says which.
+TypeExpr = Annotated[
+    NumberType
+    | IntegerType
+    | BooleanType
+    | StringType
+    | LiteralType
+    | EnumType
+    | DeviceType
+    | PlanType
+    | SequenceType
+    | TupleType
+    | MappingType
+    | UnionType
+    | OptionalType
+    | RecordType
+    | AnyType,
+    Field(discriminator="kind"),
+    # Defined in bluesky_manifest.schema; allOf stops pydantic resolving the $ref.
+    WithJsonSchema({"allOf": [{"$ref": "#/$defs/TypeExpr"}]}),
+]
+
+
+def as_type(expr: TypeExpr | Mapping[str, Any]) -> TypeExpr:
+    """Return ``expr`` as a type expression model; it may be a document dict."""
+    if isinstance(expr, BaseModel):
+        return expr
+    return _TYPE_EXPR.validate_python(expr)
+
+
+def device_types(expr: TypeExpr | Mapping[str, Any]) -> list[DeviceType]:
+    """Return every ``device`` type in ``expr``, at any depth (including records)."""
+    expr = as_type(expr)
+    if isinstance(expr, DeviceType):
+        return [expr]
+    children: list[TypeExpr] = []
+    if isinstance(expr, SequenceType):
+        children = [expr.items]
+    elif isinstance(expr, TupleType):
+        children = list(expr.items)
+    elif isinstance(expr, MappingType):
+        children = [expr.values]
+    elif isinstance(expr, UnionType):
+        children = list(expr.options)
+    elif isinstance(expr, OptionalType):
+        children = [expr.of]
+    elif isinstance(expr, RecordType):
+        children = [f.type for f in expr.fields]
+    return [d for child in children for d in device_types(child)]
+
+
+# -- Plans --------------------------------------------------------------------
+
+_POSITIONAL = ("positional_only", "positional_or_keyword")
+
+
+class Parameter(_Model):
+    """A plan parameter."""
+
+    name: Identifier
+    kind: Literal[
+        "positional_only",
+        "positional_or_keyword",
+        "var_positional",
+        "keyword_only",
+        "var_keyword",
+    ]
+    type: TypeExpr
+    required: bool
+    default: Value = _DEFAULT
+    description: str | None = None
+    ui: UiHints | None = None
+
+    @property
+    def has_default(self) -> bool:
+        """Whether the catalog gives a default; ``None`` is a valid default."""
+        return "default" in self.model_fields_set
+
+
+class PlanDescription(_Model):
     """A plan in a :class:`PlanCatalog`."""
 
     name: str
-    parameters: tuple[Parameter, ...] = ()
-    module: str | None = None
+    module: QualifiedName | None = None
     description: str | None = None
-    gui_supported: bool = True
-    ui: dict[str, Any] | None = None
+    parameters: list[Parameter]
+    gui_supported: bool = Field(
+        True, description="False if a required parameter can't be entered in a form."
+    )
+    ui: UiHints | None = None
 
     def parameter(self, name: str) -> Parameter:
         """Return the parameter called ``name``.
@@ -149,11 +384,7 @@ class PlanDescription:
         TypeError
             If there are more positional arguments than positional parameters.
         """
-        positional = [
-            p.name
-            for p in self.parameters
-            if p.kind in ("positional_only", "positional_or_keyword")
-        ]
+        positional = [p.name for p in self.parameters if p.kind in _POSITIONAL]
         if len(args) > len(positional):
             raise TypeError(
                 f"{self.name} takes {len(positional)} positional arguments by name, "
@@ -174,46 +405,47 @@ class PlanDescription:
         ]
         return any(needle in h.lower() for h in haystacks)
 
-    @classmethod
-    def from_dict(cls, entry: Mapping[str, Any]) -> PlanDescription:
-        """Return the plan of a catalog ``Plan`` entry."""
-        return cls(
-            entry["name"],
-            tuple(Parameter.from_dict(p) for p in entry["parameters"]),
-            entry.get("module"),
-            entry.get("description"),
-            entry.get("gui_supported", True),
-            entry.get("ui"),
-        )
+    def call_model(self, registry: DeviceRegistry | None = None) -> type[BaseModel]:
+        """Return a pydantic model of this plan's arguments, by name.
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return the catalog ``Plan`` entry."""
-        entry: dict[str, Any] = {"name": self.name}
-        entry |= _drop_none({"module": self.module, "description": self.description})
-        entry["parameters"] = [p.to_dict() for p in self.parameters]
-        if not self.gui_supported:
-            entry["gui_supported"] = False
-        return entry | _drop_none({"ui": self.ui})
+        See :func:`~bluesky_manifest.validate.call_model`.
+        """
+        from bluesky_manifest.validate import call_model
+
+        return call_model(self, registry)
 
 
-@dataclass
-class PlanCatalog(Mapping[str, PlanDescription]):
+class _Document(_Model):
+    schema_version: Literal[1] = SCHEMA_VERSION
+
+    def model_post_init(self, context: Any, /) -> None:
+        # Always write schema_version, even when it was left to its default.
+        self.__pydantic_fields_set__.add("schema_version")
+
+
+class PlanCatalog(_Document):
     """The plans that may be run, by name."""
 
-    plans: dict[str, PlanDescription] = field(default_factory=dict)
-    revision: int = 0
+    revision: Revision = 0
+    plans: dict[str, PlanDescription] = Field(
+        default_factory=dict, description="Plan name to plan."
+    )
 
     def __getitem__(self, name: str) -> PlanDescription:
         """Return the plan called ``name``."""
         return self.plans[name]
 
-    def __iter__(self) -> Iterator[str]:
+    def __iter__(self) -> Iterator[str]:  # type: ignore[override]
         """Iterate over the plan names."""
         return iter(self.plans)
 
     def __len__(self) -> int:
         """Return the number of plans."""
         return len(self.plans)
+
+    def __contains__(self, name: object) -> bool:
+        """Return True if there is a plan called ``name``."""
+        return name in self.plans
 
     def search(self, text: str) -> list[PlanDescription]:
         """Return the plans with ``text`` in their name, description or parameters."""
@@ -242,23 +474,6 @@ class PlanCatalog(Mapping[str, PlanDescription]):
         ]
 
     @classmethod
-    def from_dict(cls, document: Mapping[str, Any]) -> PlanCatalog:
-        """Return the catalog of a ``PlanCatalog`` document."""
-        _check_version(document)
-        return cls(
-            {n: PlanDescription.from_dict(p) for n, p in document["plans"].items()},
-            document["revision"],
-        )
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return the ``PlanCatalog`` document."""
-        return {
-            "schema_version": SCHEMA_VERSION,
-            "revision": self.revision,
-            "plans": {n: p.to_dict() for n, p in self.plans.items()},
-        }
-
-    @classmethod
     def from_namespace(
         cls, namespace: Mapping[str, Any], revision: int = 0
     ) -> PlanCatalog:
@@ -268,47 +483,76 @@ class PlanCatalog(Mapping[str, PlanDescription]):
         """
         from bluesky_manifest.generate import plan_catalog
 
-        return cls.from_dict(plan_catalog(namespace, revision))
+        return cls.model_validate(plan_catalog(namespace, revision))
+
+
+class PlanCall(_Model):
+    """A request to run a plan from the catalog."""
+
+    plan: str
+    args: list[Value] = []
+    kwargs: dict[Identifier, Value] = {}
 
 
 # -- Devices ------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class DeviceNode:
+class DataKey(BaseModel):
+    """The node's own event-model ``DataKey``, as ``describe()`` returns it."""
+
+    model_config = ConfigDict(extra="allow", frozen=True, strict=True)
+
+    dtype: Literal["string", "number", "array", "boolean", "integer"]
+    shape: list[int | None]
+    source: str
+    units: str | None = None
+    precision: int | None = None
+    choices: list[str] | None = None
+    limits: dict[str, Any] | None = None
+
+
+class DeviceNode(_Model):
     """A device or signal in a :class:`DeviceRegistry`."""
 
-    classes: tuple[str, ...]
-    protocols: frozenset[str]
-    signal: bool = False
-    name: str | None = None
+    classes: Annotated[list[QualifiedName], Field(min_length=1)] = Field(
+        description="Public device classes in the MRO, most derived first."
+    )
+    protocols: list[Protocol]
+    signal: bool = Field(False, description="True for a signal rather than a device.")
+    name: str | None = Field(None, description="Its own name, its data key prefix.")
     description: str | None = None
     connected: bool | None = None
-    access: str | None = None
-    read_format: str | None = None
-    hinted_fields: tuple[str, ...] = ()
+    access: Literal["r", "rw", "w", "x"] | None = Field(None, description="Signals.")
+    read_format: Literal["hinted", "read", "config", "none"] | None = Field(
+        None, description="How its parent reads it."
+    )
+    hinted_fields: list[str] = []
+    #: What ``set()`` accepts, for ``Movable`` nodes.
     set_type: TypeExpr | None = None
-    datakey: dict[str, Any] | None = None
-    index: str | None = None
-    children: dict[str, DeviceNode] = field(default_factory=dict)
-    aliases: tuple[str, ...] = ()
-    ui: dict[str, Any] | None = None
+    datakey: DataKey | None = None
+    index: Literal["int", "str"] | None = Field(
+        None,
+        description="DeviceVector ('int') and DeviceMap ('str') nodes: children "
+        "are addressed as [1] or ['x'].",
+    )
+    children: dict[str, DeviceNode] = {}
+    ui: UiHints | None = None
 
-    def satisfies(self, expr: TypeExpr) -> bool:
+    def satisfies(self, expr: TypeExpr | Mapping[str, Any]) -> bool:
         """Return True if this node can be passed as a ``device`` type ``expr``.
 
         It must have every protocol listed, be an instance of one of the classes
         listed (if any), and be a device rather than a signal unless ``expr``
         accepts signals. Any other kind of type is not satisfied.
         """
-        if expr.get("kind") != "device":
+        expr = as_type(expr)
+        if not isinstance(expr, DeviceType):
             return False
-        if self.signal and not expr.get("signals", False):
+        if self.signal and not expr.signals:
             return False
-        if not set(expr.get("protocols", ())) <= self.protocols:
+        if not set(expr.protocols) <= set(self.protocols):
             return False
-        classes = expr.get("classes")
-        return not classes or any(c in self.classes for c in classes)
+        return not expr.classes or any(c in self.classes for c in expr.classes)
 
     def child_path(self, path: str, key: str) -> str:
         """Return the path of child ``key`` of this node, at ``path``."""
@@ -318,73 +562,48 @@ class DeviceNode:
             return f"{path}['{key}']"
         return f"{path}.{key}"
 
-    @classmethod
-    def from_dict(cls, entry: Mapping[str, Any]) -> DeviceNode:
-        """Return the node of a registry ``DeviceNode`` entry."""
-        return cls(
-            tuple(entry["classes"]),
-            frozenset(entry["protocols"]),
-            entry.get("signal", False),
-            entry.get("name"),
-            entry.get("description"),
-            entry.get("connected"),
-            entry.get("access"),
-            entry.get("read_format"),
-            tuple(entry.get("hinted_fields", ())),
-            entry.get("set_type"),
-            entry.get("datakey"),
-            entry.get("index"),
-            {k: cls.from_dict(c) for k, c in entry.get("children", {}).items()},
-            tuple(entry.get("aliases", ())),
-            entry.get("ui"),
-        )
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return the registry ``DeviceNode`` entry."""
-        entry: dict[str, Any] = {
-            "classes": list(self.classes),
-            "protocols": sorted(self.protocols),
-        }
-        if self.signal:
-            entry["signal"] = True
-        entry |= _drop_none(
-            {
-                "name": self.name,
-                "description": self.description,
-                "connected": self.connected,
-                "access": self.access,
-                "read_format": self.read_format,
-                "hinted_fields": list(self.hinted_fields) or None,
-                "set_type": self.set_type,
-                "datakey": self.datakey,
-                "index": self.index,
-            }
-        )
-        if self.children:
-            entry["children"] = {k: c.to_dict() for k, c in self.children.items()}
-        if self.aliases:
-            entry["aliases"] = list(self.aliases)
-        return entry | _drop_none({"ui": self.ui})
+class TopLevelDevice(DeviceNode):
+    """A top-level entry of a :class:`DeviceRegistry`."""
+
+    aliases: list[Identifier] = Field(
+        [], description="Other top-level names bound to the same object."
+    )
 
 
-@dataclass
-class DeviceRegistry(Mapping[str, DeviceNode]):
+class RegistryDelta(_Document):
+    """Changes since ``base_revision``; ``changed`` replaces whole entries."""
+
+    base_revision: Revision
+    revision: Revision
+    added: dict[Identifier, TopLevelDevice] = {}
+    changed: dict[Identifier, TopLevelDevice] = {}
+    removed: list[Identifier] = []
+
+
+class DeviceRegistry(_Document):
     """The devices that exist, by top-level name, and what they can do."""
 
-    devices: dict[str, DeviceNode] = field(default_factory=dict)
-    revision: int = 0
+    revision: Revision = 0
+    devices: dict[Identifier, TopLevelDevice] = Field(
+        default_factory=dict, description="Top-level device name to device."
+    )
 
-    def __getitem__(self, name: str) -> DeviceNode:
+    def __getitem__(self, name: str) -> TopLevelDevice:
         """Return the top-level device called ``name`` (not an alias)."""
         return self.devices[name]
 
-    def __iter__(self) -> Iterator[str]:
+    def __iter__(self) -> Iterator[str]:  # type: ignore[override]
         """Iterate over the top-level device names."""
         return iter(self.devices)
 
     def __len__(self) -> int:
         """Return the number of top-level devices."""
         return len(self.devices)
+
+    def __contains__(self, name: object) -> bool:
+        """Return True if there is a top-level device called ``name``."""
+        return name in self.devices
 
     def canonical(self, name: str) -> str:
         """Return the registry key of top-level ``name``, which may be an alias.
@@ -412,7 +631,7 @@ class DeviceRegistry(Mapping[str, DeviceNode]):
         top = _TOP.match(path)
         if top is None:
             raise KeyError(path)
-        node = self.devices[self.canonical(top.group())]
+        node: DeviceNode = self.devices[self.canonical(top.group())]
         position = top.end()
         while position < len(path):
             step = _STEP.match(path, position)
@@ -440,11 +659,12 @@ class DeviceRegistry(Mapping[str, DeviceNode]):
         for name, node in self.devices.items():
             yield from visit(name, node)
 
-    def find(self, expr: TypeExpr) -> list[str]:
+    def find(self, expr: TypeExpr | Mapping[str, Any]) -> list[str]:
         """Return the paths of the nodes that satisfy ``device`` type ``expr``."""
+        expr = as_type(expr)
         return [path for path, node in self.walk() if node.satisfies(expr)]
 
-    def choices(self, expr: TypeExpr) -> list[str]:
+    def choices(self, expr: TypeExpr | Mapping[str, Any]) -> list[str]:
         """Return the paths a form could offer anywhere in type ``expr``."""
         paths = dict.fromkeys(p for t in device_types(expr) for p in self.find(t))
         return list(paths)
@@ -461,7 +681,7 @@ class DeviceRegistry(Mapping[str, DeviceNode]):
             )
         ]
 
-    def apply(self, delta: Mapping[str, Any]) -> DeviceRegistry:
+    def apply(self, delta: RegistryDelta | Mapping[str, Any]) -> DeviceRegistry:
         """Return this registry with a ``RegistryDelta`` applied.
 
         Raises
@@ -470,36 +690,17 @@ class DeviceRegistry(Mapping[str, DeviceNode]):
             If the delta is not based on this registry's revision; fetch the
             whole registry again instead.
         """
-        _check_version(delta)
-        if delta["base_revision"] != self.revision:
+        if not isinstance(delta, RegistryDelta):
+            delta = RegistryDelta.model_validate(delta)
+        if delta.base_revision != self.revision:
             raise ValueError(
-                f"Delta is based on revision {delta['base_revision']}, "
-                f"not {self.revision}"
+                f"Delta is based on revision {delta.base_revision}, not {self.revision}"
             )
         devices = dict(self.devices)
-        for name in delta.get("removed", ()):
+        for name in delta.removed:
             devices.pop(name, None)
-        for section in ("added", "changed"):
-            for name, entry in delta.get(section, {}).items():
-                devices[name] = DeviceNode.from_dict(entry)
-        return replace(self, devices=devices, revision=delta["revision"])
-
-    @classmethod
-    def from_dict(cls, document: Mapping[str, Any]) -> DeviceRegistry:
-        """Return the registry of a ``DeviceRegistry`` document."""
-        _check_version(document)
-        return cls(
-            {n: DeviceNode.from_dict(d) for n, d in document["devices"].items()},
-            document["revision"],
-        )
-
-    def to_dict(self) -> dict[str, Any]:
-        """Return the ``DeviceRegistry`` document."""
-        return {
-            "schema_version": SCHEMA_VERSION,
-            "revision": self.revision,
-            "devices": {n: d.to_dict() for n, d in self.devices.items()},
-        }
+        devices |= delta.added | delta.changed
+        return self.model_copy(update={"devices": devices, "revision": delta.revision})
 
     @classmethod
     def from_namespace(
@@ -511,17 +712,18 @@ class DeviceRegistry(Mapping[str, DeviceNode]):
         """
         from bluesky_manifest.generate import device_registry
 
-        return cls.from_dict(device_registry(namespace, revision, describe=describe))
+        return cls.model_validate(
+            device_registry(namespace, revision, describe=describe)
+        )
 
 
-def _check_version(document: Mapping[str, Any]):
-    version = document.get("schema_version")
-    if version != SCHEMA_VERSION:
-        raise ValueError(f"Unsupported schema_version {version!r}")
+for _model in (*TYPE_MODELS, RecordField, DeviceNode, TopLevelDevice):
+    _model.model_rebuild()
+_TYPE_EXPR: TypeAdapter[TypeExpr] = TypeAdapter(TypeExpr)
 
 
 def load_catalog(path: str | Path) -> tuple[PlanCatalog, DeviceRegistry]:
-    """Read a file written by :func:`~bluesky_manifest.write_catalog`."""
+    """Read and validate a file written by :func:`~bluesky_manifest.write_catalog`."""
     with Path(path).open() as file:
         plans, devices = yaml.safe_load_all(file)
-    return PlanCatalog.from_dict(plans), DeviceRegistry.from_dict(devices)
+    return PlanCatalog.model_validate(plans), DeviceRegistry.model_validate(devices)

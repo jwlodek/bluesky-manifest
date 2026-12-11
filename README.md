@@ -17,9 +17,11 @@ The catalog has two documents:
   hinted fields, and each signal's event-model `DataKey`.
 
 The full format is in [docs/plan_device_schema.md](docs/plan_device_schema.md).
-The JSON Schema (draft 2020-12) is
-[src/bluesky_manifest/schemas/plan_device_catalog.schema.json](src/bluesky_manifest/schemas/plan_device_catalog.schema.json),
-which you can also get from `bluesky_manifest.SCHEMA_PATH`.
+It is defined by the pydantic models in
+[bluesky_manifest.model](src/bluesky_manifest/model.py), which Python clients
+use directly. The JSON Schema (draft 2020-12) for other languages,
+[src/bluesky_manifest/schemas/plan_device_catalog.schema.json](src/bluesky_manifest/schemas/plan_device_catalog.schema.json)
+(also `bluesky_manifest.SCHEMA_PATH`), is generated from them.
 
 ## Installation
 
@@ -108,7 +110,11 @@ given).
 
 ### Reading a catalog
 
-`load_catalog` gives typed, read-only views with lookups:
+`load_catalog` reads and validates a catalog file into the pydantic models,
+which have lookups. A document that doesn't match the format raises
+`pydantic.ValidationError`; `PlanCatalog.from_dict` and `DeviceRegistry.from_dict`
+do the same for documents received some other way, and `to_dict()` writes them
+back.
 
 ```python
 from bluesky_manifest import load_catalog
@@ -119,6 +125,9 @@ plan = catalog["line_scan"]
 registry.node("stage.x")  # nodes are addressed by path
 registry.find(plan.parameters[1].type)  # devices that fit "motor"
 ```
+
+Type expressions are models too, one per `kind` (`NumberType`, `DeviceType`,
+`RecordType`, ...), so `plan.parameter("num").type.maximum` is typed.
 
 ### Validating calls
 
@@ -137,10 +146,13 @@ arguments are given by value, and a record's name is the `name` of its type in
 the catalog:
 
 ```python
-setup = catalog["grid_scan"].parameter("setup").type["name"]
+from bluesky_manifest.model import RecordType
+
+setup = catalog["grid_scan"].parameter("setup").type
+assert isinstance(setup, RecordType)
 {
     "plan": "grid_scan",
-    "args": [{"$record": setup, "stage": {"$device": "stage"}, "detectors": []}],
+    "args": [{"$record": setup.name, "stage": {"$device": "stage"}, "detectors": []}],
 }
 ```
 
@@ -154,13 +166,24 @@ from bluesky_manifest import validate_call
 
 validate_call(catalog, call, registry)
 # ['detectors: [] should be non-empty',
-#  "motor.$device: 'det' is not one of ['stage.x', 'stage.y', 'theta']",
+#  "motor.$device: 'det' is not 'stage.x', 'stage.y' or 'theta'",
 #  'positions[1]: 12 is greater than the maximum of 10']
 ```
 
-The checks are a JSON Schema: `call_schema(plan, registry)` returns the schema
-of a valid call, and `value_schema(type_expr)` that of a single value. A client
-in another language can validate calls with any draft 2020-12 validator.
+Python clients can also validate arguments by name with a pydantic model of the
+plan's parameters, built from the catalog:
+
+```python
+Model = catalog["list_scan"].call_model(registry)
+Model.model_validate(
+    {"detectors": [{"$device": "det"}], "motor": {"$device": "theta"}, "positions": [0, 1]}
+)  # raises pydantic.ValidationError if anything is wrong
+```
+
+Values are checked strictly, as JSON: `"5"` is not a number. The same model
+gives clients in other languages a JSON Schema: `call_schema(plan, registry)`
+returns the schema of a whole call, and `value_schema(type_expr)` that of a
+single value, for any draft 2020-12 validator.
 
 ## Example
 
@@ -185,13 +208,13 @@ Validating plan calls:
 ...
 [invalid] grid scan on a motor rather than a SimStage, with a zero step
     {'plan': 'grid_scan', 'args': [{'$record': 'bluesky_manifest.examples.sim_beamline.GridSetup', 'stage': {'$device': 'theta'}, 'detectors': [{'$device': 'det'}], 'step': 0}]}
-    - setup.stage.$device: 'theta' is not one of ['stage']
+    - setup.stage.$device: 'theta' is not 'stage'
     - setup.step: 0 is less than or equal to the minimum of 0
 ...
 [invalid] measure a sample with non-string and reserved metadata
     {'plan': 'measure_sample', 'args': [[{'$device': 'det'}], 'AB1234'], 'kwargs': {'metadata': {'run': 3, '$x': 'y'}}}
-    - metadata: key '$x' may not start with '$'
     - metadata.run: 3 is not of type 'string'
+    - metadata: key '$x' may not start with '$'
 ```
 
 The plans, and the `ShutterMode` enum and `GridSetup` dataclass they take, are
@@ -218,7 +241,10 @@ The generated file is
 uv run pytest              # tests, including JSON Schema validation
 uv run ruff check src tests examples
 uv run ruff format src tests examples
+uv run bluesky-manifest-schema  # regenerate the JSON Schema after changing a model
 ```
+
+The tests fail if the committed JSON Schema is out of date with the models.
 
 The package version comes from git tags via
 [hatch-vcs](https://github.com/ofek/hatch-vcs): tag a release (e.g. `v0.2.0`)
