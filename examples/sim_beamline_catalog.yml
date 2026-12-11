@@ -356,7 +356,6 @@ devices:
         children:
           '1':
             classes:
-            - ophyd_async.sim._point_detector.SimPointDetectorChannel
             - ophyd_async.core.StandardReadable
             - ophyd_async.core.Device
             protocols:
@@ -430,7 +429,6 @@ devices:
                 read_format: config
           '2':
             classes:
-            - ophyd_async.sim._point_detector.SimPointDetectorChannel
             - ophyd_async.core.StandardReadable
             - ophyd_async.core.Device
             protocols:
@@ -504,7 +502,6 @@ devices:
                 read_format: config
           '3':
             classes:
-            - ophyd_async.sim._point_detector.SimPointDetectorChannel
             - ophyd_async.core.StandardReadable
             - ophyd_async.core.Device
             protocols:

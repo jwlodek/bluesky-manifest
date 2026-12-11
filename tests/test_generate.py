@@ -3,6 +3,8 @@ import enum
 import functools
 import json
 import re
+import sys
+import types
 from collections.abc import Sequence
 from typing import Annotated, Any
 
@@ -23,6 +25,7 @@ from ophyd_async.sim import SimMotor, SimPointDetector
 from bluesky_manifest import (
     SCHEMA_PATH,
     Doc,
+    Excluding,
     Units,
     device_registry,
     hint_mismatch,
@@ -31,6 +34,7 @@ from bluesky_manifest import (
     type_expr,
     write_catalog,
 )
+from bluesky_manifest._names import qualified_name
 
 jsonschema = pytest.importorskip("jsonschema")
 
@@ -364,3 +368,37 @@ def test_hints_whose_values_all_fit_a_type(hint, target):
 def test_hints_whose_values_may_not_fit_a_type(hint, target, reason):
     mismatch = hint_mismatch(hint, type_expr(target))
     assert mismatch is not None and reason in mismatch
+
+
+def test_classes_are_named_by_the_shallowest_package_re_exporting_them(monkeypatch):
+    package, private = types.ModuleType("pkg"), types.ModuleType("pkg._impl")
+
+    class Outer:
+        class Inner:
+            pass
+
+    for cls in (Outer, Outer.Inner):
+        monkeypatch.setattr(cls, "__module__", "pkg._impl")
+    Outer.__qualname__, Outer.Inner.__qualname__ = "Outer", "Outer.Inner"
+    private.Outer = package.Outer = Outer  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pkg", package)
+    monkeypatch.setitem(sys.modules, "pkg._impl", private)
+    assert qualified_name(Outer) == "pkg.Outer"
+    assert qualified_name(Outer.Inner) == "pkg.Outer.Inner"
+    del package.Outer  # type: ignore[attr-defined]
+    assert qualified_name(Outer.Inner) == "pkg._impl.Outer.Inner"
+
+
+def test_classes_named_with_a_private_part_are_left_out(RE):
+    from ophyd_async.sim import PatternGenerator
+
+    with init_devices(mock=True):
+        det = SimPointDetector(PatternGenerator(), name="det")
+    (node,) = device_registry({"det": det})["devices"].values()
+    channel = node["children"]["channel"]["children"]["1"]["classes"]
+    # SimPointDetectorChannel is only importable from ophyd_async.sim._point_detector.
+    assert channel == ["ophyd_async.core.StandardReadable", "ophyd_async.core.Device"]
+    from ophyd_async.sim._point_detector import SimPointDetectorChannel
+
+    with pytest.raises(TypeError, match="not a public class"):
+        Excluding(SimPointDetectorChannel)

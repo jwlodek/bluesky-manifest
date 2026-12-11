@@ -45,7 +45,7 @@ from ophyd_async.core import (
     SignalX,
 )
 
-from bluesky_manifest._names import _QUALIFIED_NAME, qualified_name
+from bluesky_manifest._names import _QUALIFIED_NAME, is_public, qualified_name
 from bluesky_manifest.model import SCHEMA_VERSION, TypeExpr, type_mismatch
 from bluesky_manifest.namespace import DEVICE_BASES, is_connected, is_device_type
 from bluesky_manifest.namespace import SIGNAL_TYPES as _SIGNAL_TYPES
@@ -122,7 +122,7 @@ def _device_kind_names(items: tuple[Any, ...], what: str) -> None:
             continue
         if not is_device_type(item):
             raise TypeError(f"{what}: {item.__name__} is not a device class")
-        if qualified_name(item) is None or item.__name__.startswith("_"):
+        if not is_public(qualified_name(item)):
             # The registry lists only public classes, so it could never match.
             raise TypeError(f"{what}: {item.__name__} is not a public class")
 
@@ -905,14 +905,13 @@ def _node(
     parents: list[tuple[Any, dict[str, dict[str, Any]]]],
     ancestors: set[int],
 ) -> dict[str, Any]:
-    # Only public device classes: protocols are listed separately, and mixins
-    # such as typing.Generic or private bases say nothing a client can use.
+    # Only public device classes: protocols are listed separately, mixins such
+    # as typing.Generic say nothing a client can use, and a name with a private
+    # part (class or module) may change between releases.
     classes = [
         n
         for c in type(obj).__mro__
-        if issubclass(c, DEVICE_BASES)
-        and not c.__name__.startswith("_")
-        and (n := qualified_name(c))
+        if issubclass(c, DEVICE_BASES) and is_public(n := qualified_name(c))
     ]
     node: dict[str, Any] = {
         "classes": classes or [type(obj).__name__],
