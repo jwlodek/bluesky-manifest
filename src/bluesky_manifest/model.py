@@ -11,8 +11,10 @@ receives; :meth:`PlanCatalog.from_namespace` and
 
 from __future__ import annotations
 
+import numbers
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence, Sized
+from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -168,6 +170,24 @@ class DeviceType(_Model):
     protocols: list[Protocol] = []
     classes: list[QualifiedName] = []
     signals: bool = Field(False, description="True to also accept bare signals.")
+    exclude_classes: list[QualifiedName] = Field(
+        [], description="Devices that are instances of any of these don't fit."
+    )
+    exclude_protocols: list[Protocol] = Field(
+        [], description="Devices satisfying any of these don't fit."
+    )
+    exclude_devices: list[str] = Field(
+        [], description="Registry paths of devices that don't fit."
+    )
+    include_classes: list[QualifiedName] = Field(
+        [], description="Excluded devices that are instances of these fit anyway."
+    )
+    include_protocols: list[Protocol] = Field(
+        [], description="Excluded devices satisfying any of these fit anyway."
+    )
+    include_devices: list[str] = Field(
+        [], description="Registry paths of excluded devices that fit anyway."
+    )
 
 
 class PlanType(_Model):
@@ -242,6 +262,9 @@ class RecordType(_Model):
     name: QualifiedName
     description: str | None = None
     fields: list[RecordField]
+    inline: bool = Field(
+        False, description="Show the fields on one line in forms, not a sub-form."
+    )
 
 
 class AnyType(_Model):
@@ -319,6 +342,125 @@ def device_types(expr: TypeExpr | Mapping[str, Any]) -> list[DeviceType]:
     elif isinstance(expr, RecordType):
         children = [f.type for f in expr.fields]
     return [d for child in children for d in device_types(child)]
+
+
+def type_mismatch(expr: TypeExpr | Mapping[str, Any] | None, value: Any) -> str | None:
+    """Return why ``value`` doesn't fit type ``expr``, or None if it does.
+
+    Checks kinds, enum choices and literal values, and the bounds and lengths
+    of constrained types, on Python values: enum members are compared by value,
+    and a record may be a dataclass instance or a mapping. Devices aren't
+    checked, as a value names a device only in a plan call, and with no
+    ``expr`` (an unknown type) any value fits. To check a ``PlanCall``'s JSON
+    arguments, use :func:`~bluesky_manifest.validate_call` instead.
+    """
+    if expr is None:
+        return None
+    expr = as_type(expr)
+    if isinstance(value, Enum):
+        value = value.value
+    if isinstance(expr, AnyType | DeviceType | PlanType):
+        return None
+    if isinstance(expr, OptionalType):
+        return None if value is None else type_mismatch(expr.of, value)
+    if isinstance(expr, UnionType):
+        if any(type_mismatch(option, value) is None for option in expr.options):
+            return None
+        return f"{value!r} fits none of its types"
+    if isinstance(expr, LiteralType):
+        if value in expr.values:
+            return None
+        return f"{value!r} is not one of {expr.values}"
+    if isinstance(expr, EnumType):
+        choices = [choice.value for choice in expr.choices]
+        return None if value in choices else f"{value!r} is not one of {choices}"
+    if isinstance(expr, BooleanType):
+        return None if isinstance(value, bool) else f"{value!r} is not a boolean"
+    if isinstance(expr, IntegerType | NumberType):
+        return _number_mismatch(expr, value)
+    if isinstance(expr, StringType):
+        if not isinstance(value, str):
+            return f"{value!r} is not a string"
+        return _length_mismatch(value, expr.min_length, expr.max_length)
+    if isinstance(expr, SequenceType | TupleType):
+        return _items_mismatch(expr, value)
+    if isinstance(expr, MappingType):
+        if not isinstance(value, Mapping):
+            return f"{value!r} is not a mapping"
+        if (
+            reason := _length_mismatch(value, expr.min_items, expr.max_items)
+        ) is not None:
+            return reason
+        for item in value.values():
+            if (reason := type_mismatch(expr.values, item)) is not None:
+                return reason
+        return None
+    return _record_mismatch(expr, value)
+
+
+def _number_mismatch(expr: IntegerType | NumberType, value: Any) -> str | None:
+    integer = isinstance(expr, IntegerType)
+    wanted = numbers.Integral if integer else numbers.Real
+    if isinstance(value, bool) or not isinstance(value, wanted):
+        return f"{value!r} is not {'an integer' if integer else 'a number'}"
+    exclusive_minimum = getattr(expr, "exclusive_minimum", None)
+    exclusive_maximum = getattr(expr, "exclusive_maximum", None)
+    bounds = (
+        (expr.minimum, lambda v, b: v >= b, ">="),
+        (expr.maximum, lambda v, b: v <= b, "<="),
+        (exclusive_minimum, lambda v, b: v > b, ">"),
+        (exclusive_maximum, lambda v, b: v < b, "<"),
+    )
+    for bound, holds, symbol in bounds:
+        if bound is not None and not holds(value, bound):
+            return f"{value!r} is not {symbol} {bound}"
+    if integer and expr.step and value % expr.step:
+        return f"{value!r} is not a multiple of {expr.step}"
+    return None
+
+
+def _length_mismatch(
+    value: Sized, minimum: int | None, maximum: int | None
+) -> str | None:
+    if minimum is not None and len(value) < minimum:
+        return f"{value!r} is shorter than {minimum}"
+    if maximum is not None and len(value) > maximum:
+        return f"{value!r} is longer than {maximum}"
+    return None
+
+
+def _items_mismatch(expr: SequenceType | TupleType, value: Any) -> str | None:
+    if isinstance(value, str | bytes) or not isinstance(value, Sequence):
+        return f"{value!r} is not a sequence"
+    if isinstance(expr, TupleType):
+        if len(value) != len(expr.items):
+            return f"{value!r} does not have {len(expr.items)} items"
+        pairs = zip(expr.items, value, strict=True)
+    else:
+        if (
+            reason := _length_mismatch(value, expr.min_items, expr.max_items)
+        ) is not None:
+            return reason
+        pairs = ((expr.items, item) for item in value)
+    for item_expr, item in pairs:
+        if (reason := type_mismatch(item_expr, item)) is not None:
+            return reason
+    return None
+
+
+def _record_mismatch(expr: RecordType, value: Any) -> str | None:
+    for f in expr.fields:
+        if isinstance(value, Mapping):
+            present, item = f.name in value, value.get(f.name)
+        else:
+            present, item = hasattr(value, f.name), getattr(value, f.name, None)
+        if not present:
+            if f.required:
+                return f"{value!r} has no {f.name!r}"
+            continue
+        if (reason := type_mismatch(f.type, item)) is not None:
+            return reason
+    return None
 
 
 # -- Plans --------------------------------------------------------------------
@@ -467,12 +609,12 @@ class PlanCatalog(_Document):
         KeyError
             If ``path`` is not in ``registry``.
         """
-        node = registry.node(path)
+        registry.node(path)
         return [
             (plan, p)
             for plan in self.plans.values()
             for p in plan.parameters
-            if any(node.satisfies(t) for t in device_types(p.type))
+            if any(registry.satisfies(path, t) for t in device_types(p.type))
         ]
 
     @classmethod
@@ -536,12 +678,17 @@ class DeviceNode(_Model):
     children: dict[str, DeviceNode] = {}
     ui: UiHints | None = None
 
-    def satisfies(self, expr: TypeExpr | Mapping[str, Any]) -> bool:
+    def satisfies(
+        self, expr: TypeExpr | Mapping[str, Any], path: str | None = None
+    ) -> bool:
         """Return True if this node can be passed as a ``device`` type ``expr``.
 
         It must have every protocol listed, be an instance of one of the classes
         listed (if any), and be a device rather than a signal unless ``expr``
-        accepts signals. Any other kind of type is not satisfied.
+        accepts signals. It must also not be excluded (by ``exclude_classes``,
+        ``exclude_protocols``, or its registry ``path`` in ``exclude_devices``)
+        unless it is included (likewise by the ``include_*`` lists).
+        Any other kind of type is not satisfied.
         """
         expr = as_type(expr)
         if not isinstance(expr, DeviceType):
@@ -550,7 +697,23 @@ class DeviceNode(_Model):
             return False
         if not set(expr.protocols) <= set(self.protocols):
             return False
-        return not expr.classes or any(c in self.classes for c in expr.classes)
+        if expr.classes and not any(c in self.classes for c in expr.classes):
+            return False
+        return not self._listed(expr, "exclude", path) or self._listed(
+            expr, "include", path
+        )
+
+    def _listed(self, expr: DeviceType, prefix: str, path: str | None) -> bool:
+        """Whether ``expr``'s ``{prefix}_*`` lists name this node."""
+        classes, protocols, devices = (
+            getattr(expr, f"{prefix}_{key}")
+            for key in ("classes", "protocols", "devices")
+        )
+        return bool(
+            set(classes) & set(self.classes)
+            or set(protocols) & set(self.protocols)
+            or (path is not None and path in devices)
+        )
 
     def child_path(self, path: str, key: str) -> str:
         """Return the path of child ``key`` of this node, at ``path``."""
@@ -660,7 +823,22 @@ class DeviceRegistry(_Document):
     def find(self, expr: TypeExpr | Mapping[str, Any]) -> list[str]:
         """Return the paths of the nodes that satisfy ``device`` type ``expr``."""
         expr = as_type(expr)
-        return [path for path, node in self.walk() if node.satisfies(expr)]
+        return [path for path, node in self.walk() if node.satisfies(expr, path)]
+
+    def satisfies(self, path: str, expr: TypeExpr | Mapping[str, Any]) -> bool:
+        """Return True if the node at ``path`` (maybe via an alias) fits ``expr``.
+
+        Raises
+        ------
+        KeyError
+            If ``path`` names no node.
+        """
+        node = self.node(path)
+        top = _TOP.match(path)
+        if top is None:  # node() already refused it
+            raise KeyError(path)
+        canonical = self.canonical(top.group()) + path[top.end() :]
+        return node.satisfies(expr, canonical)
 
     def choices(self, expr: TypeExpr | Mapping[str, Any]) -> list[str]:
         """Return the paths a form could offer anywhere in type ``expr``."""

@@ -8,9 +8,13 @@ models (from which :mod:`~bluesky_manifest.schema` generates the JSON Schema),
 """
 
 from bluesky_manifest.generate import (
+    Excluding,
+    Including,
+    Inline,
     Units,
     describe_plan,
     device_registry,
+    hint_mismatch,
     is_plan,
     plan_catalog,
     set_type,
@@ -33,6 +37,7 @@ from bluesky_manifest.model import (
     Value,
     device_types,
     load_catalog,
+    type_mismatch,
 )
 from bluesky_manifest.schema import SCHEMA_PATH, catalog_schema
 from bluesky_manifest.validate import (
@@ -65,15 +70,20 @@ __all__ = [
     "RegistryDelta",
     "TopLevelDevice",
     "TypeExpr",
+    "Excluding",
+    "Including",
+    "Inline",
     "Units",
     "describe_plan",
     "device_registry",
     "device_types",
+    "hint_mismatch",
     "is_plan",
     "load_catalog",
     "plan_catalog",
     "set_type",
     "to_value",
+    "type_mismatch",
     "type_expr",
     "validate_call",
     "value_schema",

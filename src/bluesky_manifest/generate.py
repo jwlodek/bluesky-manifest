@@ -15,7 +15,9 @@ import dataclasses
 import enum
 import functools
 import inspect
+import logging
 import math
+import pydoc
 import re
 import types
 import typing
@@ -44,12 +46,14 @@ from ophyd_async.core import (
 )
 
 from bluesky_manifest._names import _QUALIFIED_NAME, qualified_name
-from bluesky_manifest.model import SCHEMA_VERSION
+from bluesky_manifest.model import SCHEMA_VERSION, TypeExpr, type_mismatch
 from bluesky_manifest.namespace import DEVICE_BASES, is_connected, is_device_type
 from bluesky_manifest.namespace import SIGNAL_TYPES as _SIGNAL_TYPES
 from bluesky_manifest.namespace import iter_children as _iter_children
 from bluesky_manifest.namespace import looks_like_device as _looks_like_device
 from bluesky_manifest.namespace import walk_namespace as _walk_namespace
+
+logger = logging.getLogger(__name__)
 
 _PROTOCOLS = sorted(
     (name, proto)
@@ -75,6 +79,91 @@ class Units:
     """``Annotated`` metadata giving the units of a number, e.g. ``Units("mm")``."""
 
     units: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Inline:
+    """``Annotated`` metadata putting a dataclass's fields on one line in forms.
+
+    For a record of a few short fields, e.g. ``Annotated[Crop, Inline()]`` for
+    a crop's four edges: forms show them side by side, each after its label,
+    rather than as a sub-form. Only for dataclasses.
+    """
+
+
+def _device_kind_names(items: tuple[Any, ...], what: str) -> None:
+    """Check each class item is a public device class or a runtime protocol.
+
+    Raises
+    ------
+    TypeError
+        If one isn't.
+    """
+    for item in items:
+        if not isinstance(item, type):
+            continue
+        if getattr(item, "_is_protocol", False):
+            if not getattr(item, "_is_runtime_protocol", False):
+                raise TypeError(
+                    f"{what}: protocol {item.__name__} isn't runtime-checkable"
+                )
+            continue
+        if not is_device_type(item):
+            raise TypeError(f"{what}: {item.__name__} is not a device class")
+        if qualified_name(item) is None or item.__name__.startswith("_"):
+            # The registry lists only public classes, so it could never match.
+            raise TypeError(f"{what}: {item.__name__} is not a public class")
+
+
+@dataclasses.dataclass(frozen=True, init=False)
+class Excluding:
+    """``Annotated`` metadata ruling out devices by class, protocol, or name.
+
+    Takes classes or protocols, and device names (registry paths, e.g.
+    ``"stage.x"``) for single devices: ``Annotated[Movable, Excluding(Slits)]``
+    takes any movable but slits, and ``Excluding("sample_x")`` any but that.
+    Only for a device class or protocol, a union of them, or either or None;
+    for a list, restrict the items: ``list[Annotated[Movable, Excluding(...)]]``.
+
+    Raises
+    ------
+    TypeError
+        If an argument is neither a device name nor a public device class or
+        runtime protocol.
+    """
+
+    items: tuple[type | str, ...]
+
+    def __init__(self, *items: type | str):
+        if not items or not all(isinstance(i, type | str) for i in items):
+            raise TypeError("Excluding takes device names, classes or protocols")
+        _device_kind_names(items, "Excluding")
+        object.__setattr__(self, "items", items)
+
+
+@dataclasses.dataclass(frozen=True, init=False)
+class Including:
+    """``Annotated`` metadata making exceptions to :class:`Excluding`.
+
+    Takes classes or protocols, and device names (registry paths) for single
+    devices, e.g. ``Annotated[Movable, Excluding(Slits), Including("sample_x")]``.
+    An included device must still fit the hinted type. Usable where
+    :class:`Excluding` is.
+
+    Raises
+    ------
+    TypeError
+        If an argument is neither a device name nor a public device class or
+        runtime protocol.
+    """
+
+    items: tuple[type | str, ...]
+
+    def __init__(self, *items: type | str):
+        if not items or not all(isinstance(i, type | str) for i in items):
+            raise TypeError("Including takes device names, classes or protocols")
+        _device_kind_names(items, "Including")
+        object.__setattr__(self, "items", items)
 
 
 def set_type(obj: Movable[Any]) -> type | None:
@@ -105,6 +194,215 @@ def set_type(obj: Movable[Any]) -> type | None:
 def type_expr(hint: Any) -> dict[str, Any]:
     """Return the type expression for a Python type hint."""
     return _type_expr(hint, set())
+
+
+def hint_mismatch(hint: Any, expr: TypeExpr | Mapping[str, Any]) -> str | None:
+    """Return why a value of type ``hint`` may not fit type ``expr``, or None.
+
+    None means every value of ``hint`` fits ``expr``: e.g. ``int`` fits
+    ``float | None``, a device class fits a device type its class or protocols
+    satisfy, and an ``Annotated`` bound fits a looser bound. ``Any`` fits
+    anything, but nothing else fits a type with no catalog form.
+    """
+    if hint is typing.Any:
+        return None
+    if not isinstance(expr, Mapping):
+        expr = expr.to_dict()
+    return _subtype_mismatch(type_expr(hint), dict(expr))
+
+
+def _subtype_mismatch(source: dict[str, Any], target: dict[str, Any]) -> str | None:
+    """Return why values of type ``source`` may not fit ``target``, or None."""
+    s, t = source.get("kind"), target.get("kind")
+    if t == "any":
+        return None
+    if s == "any":
+        return f"{source.get('python', 'it')} has no catalog type to check"
+    if s == "literal":
+        for value in source.get("values", []):
+            if (reason := type_mismatch(target, value)) is not None:
+                return reason
+        return None
+    if s == "enum":
+        for choice in source.get("choices", []):
+            if (reason := type_mismatch(target, choice["value"])) is not None:
+                return f"{source['name']} has a choice that doesn't fit: {reason}"
+        return None
+    if t == "optional":
+        inner = source["of"] if s == "optional" else source
+        return _subtype_mismatch(inner, target["of"])
+    if s == "optional":
+        return "it may be None"
+    if s == "union":
+        for option in source.get("options", []):
+            if (reason := _subtype_mismatch(option, target)) is not None:
+                return reason
+        return None
+    if t == "union":
+        options = target.get("options", [])
+        if any(_subtype_mismatch(source, option) is None for option in options):
+            return None
+        return f"{_kind_name(source)} fits none of the options"
+    if s == "boolean" or t == "boolean":
+        return None if s == t else f"{_kind_name(source)} is not a boolean"
+    if t in ("integer", "number") and s in ("integer", "number"):
+        if t == "integer" and s == "number":
+            return "a number may not be an integer"
+        return _bounds_mismatch(
+            source,
+            target,
+            ("minimum", "exclusive_minimum", "maximum", "exclusive_maximum"),
+        ) or (
+            None
+            if target.get("step") in (None, source.get("step"))
+            else f"values may not be multiples of {target['step']}"
+        )
+    if s == t == "string":
+        return _bounds_mismatch(source, target, ("min_length", "max_length"))
+    if t == "sequence" and s in ("sequence", "tuple"):
+        items = source["items"] if s == "tuple" else [source["items"]]
+        for item in items:
+            if (reason := _subtype_mismatch(item, target["items"])) is not None:
+                return f"an item may not fit: {reason}"
+        if s == "tuple":
+            return _length_fits(len(source["items"]), target)
+        return _bounds_mismatch(source, target, ("min_items", "max_items"))
+    if s == t == "tuple":
+        if len(source["items"]) != len(target["items"]):
+            return f"it has {len(source['items'])} items, not {len(target['items'])}"
+        for i, (a, b) in enumerate(
+            zip(source["items"], target["items"], strict=True), start=1
+        ):
+            if (reason := _subtype_mismatch(a, b)) is not None:
+                return f"item {i} may not fit: {reason}"
+        return None
+    if s == t == "mapping":
+        if (
+            reason := _subtype_mismatch(source["values"], target["values"])
+        ) is not None:
+            return f"a value may not fit: {reason}"
+        return None
+    if s == t == "record":
+        if source.get("name") == target.get("name"):
+            return None
+        return f"{source.get('name')} is not {target.get('name')}"
+    if s == t == "device":
+        return _device_mismatch(source, target)
+    return f"{_kind_name(source)} is not {_kind_name(target)}"
+
+
+def _kind_name(expr: dict[str, Any]) -> str:
+    kind = expr.get("kind")
+    if kind in ("enum", "record"):
+        return str(expr.get("name"))
+    if kind == "device":
+        return "a device"
+    return f"a {kind}"
+
+
+_LOWER_BOUNDS = ("minimum", "exclusive_minimum", "min_length", "min_items")
+
+
+def _bounds_mismatch(
+    source: dict[str, Any], target: dict[str, Any], keys: tuple[str, ...]
+) -> str | None:
+    """Return why ``source``'s bounds may be looser than ``target``'s, or None."""
+    for key in keys:
+        if key not in target:
+            continue
+        bound = target[key]
+        lower = key in _LOWER_BOUNDS
+        exclusive = key.startswith("exclusive_")
+        inclusive_key = key.removeprefix("exclusive_")
+        candidates = [
+            (source[k], k.startswith("exclusive_"))
+            for k in (inclusive_key, f"exclusive_{inclusive_key}")
+            if k in source
+        ]
+        tight = any(
+            (value > bound if lower else value < bound)
+            or (value == bound and (source_exclusive or not exclusive))
+            for value, source_exclusive in candidates
+        )
+        if not tight:
+            return f"it may be outside {key.replace('_', ' ')} {bound}"
+    return None
+
+
+def _length_fits(length: int, target: dict[str, Any]) -> str | None:
+    if length < target.get("min_items", 0):
+        return f"it has fewer than {target['min_items']} items"
+    if length > target.get("max_items", length):
+        return f"it has more than {target['max_items']} items"
+    return None
+
+
+def _device_mismatch(source: dict[str, Any], target: dict[str, Any]) -> str | None:
+    """Return why a device of type ``source`` may not be a ``target`` one, or None.
+
+    The source's classes and protocols are imported, to check base classes and
+    the protocols a class implements.
+    """
+    classes = [pydoc.locate(name) for name in source.get("classes", [])]
+    protocols = dict(_PROTOCOLS)
+    kinds = [c for c in classes if isinstance(c, type)]
+    kinds += [protocols[p] for p in source.get("protocols", []) if p in protocols]
+    if not kinds:
+        return "its device type can't be imported to check"
+    for cls in kinds:
+        mro_names = {qualified_name(base) for base in cls.__mro__}
+        wanted = target.get("classes")
+        if wanted and not mro_names & set(wanted):
+            return f"{cls.__name__} is not one of {', '.join(wanted)}"
+        for name in target.get("protocols", []):
+            if name in protocols and not _class_satisfies(cls, protocols[name]):
+                return f"{cls.__name__} is not {name}"
+        if issubclass(cls, _SIGNAL_TYPES) and not target.get("signals", False):
+            return f"{cls.__name__} is a signal, not a device"
+        if (reason := _exclusion_mismatch(cls, target, protocols)) is not None:
+            return reason
+    return None
+
+
+def _exclusion_mismatch(
+    cls: type, target: dict[str, Any], protocols: dict[str, type]
+) -> str | None:
+    """Return why instances of ``cls`` may be excluded by ``target``, or None.
+
+    Excluded and included device names can't be checked against a class, so
+    don't count.
+    """
+
+    def kinds(prefix: str) -> list[type]:
+        found = [pydoc.locate(n) for n in target.get(f"{prefix}_classes", [])]
+        found += [protocols[p] for p in target.get(f"{prefix}_protocols", [])]
+        return [k for k in found if isinstance(k, type)]
+
+    excluded, included = kinds("exclude"), kinds("include")
+
+    def covered(kind: type, by: list[type]) -> bool:
+        return any(_class_satisfies(kind, k) for k in by)
+
+    if covered(cls, excluded) and not covered(cls, included):
+        return f"{cls.__name__} is excluded"
+    for kind in excluded:
+        # A base class of an excluded class may be an instance of it.
+        is_class = not getattr(kind, "_is_protocol", False)
+        if is_class and issubclass(kind, cls) and not covered(kind, included):
+            return f"a {cls.__name__} may be an excluded {kind.__name__}"
+    return None
+
+
+def _class_satisfies(cls: type, protocol: type) -> bool:
+    """Whether instances of ``cls`` implement runtime ``protocol``."""
+    if protocol in cls.__mro__:
+        return True
+    try:
+        return issubclass(cls, protocol)
+    except TypeError:
+        # Protocols with data members can't be checked with issubclass.
+        members = getattr(protocol, "__protocol_attrs__", set())
+        return bool(members) and all(hasattr(cls, m) for m in members)
 
 
 def _type_expr(hint: Any, records: set[type]) -> dict[str, Any]:
@@ -199,7 +497,10 @@ def _union(options: list[Any], records: set[type]) -> dict[str, Any]:
     exprs = [_type_expr(o, records) for o in options if o not in (None, type(None))]
     # A union of device classes is one device type that accepts any of them.
     if len(exprs) > 1 and all(
-        e["kind"] == "device" and "classes" in e and "protocols" not in e for e in exprs
+        e["kind"] == "device"
+        and "classes" in e
+        and set(e) <= {"kind", "classes", "signals"}
+        for e in exprs
     ):
         merged: dict[str, Any] = {
             "kind": "device",
@@ -228,10 +529,25 @@ _CONSTRAINT_KEYS = {
 
 
 def _constrain(expr: dict[str, Any], metadata: list[Any]) -> dict[str, Any]:
-    """Apply ``Annotated`` metadata (``Units`` and annotated-types constraints)."""
+    """Apply ``Annotated`` metadata.
+
+    That is ``Units``, ``Inline``, ``Excluding``, ``Including``, and
+    annotated-types constraints.
+    """
     expr = dict(expr)
     keys = _CONSTRAINT_KEYS.get(expr["kind"], {})
     for item in metadata:
+        if isinstance(item, Inline):
+            if expr["kind"] != "record":
+                raise TypeError(f"Inline() is only for dataclasses, not {expr!r}")
+            expr["inline"] = True
+            continue
+        if isinstance(item, Excluding):
+            expr = _restrict_devices(expr, "exclude", item.items)
+            continue
+        if isinstance(item, Including):
+            expr = _restrict_devices(expr, "include", item.items)
+            continue
         if isinstance(item, Units) and expr["kind"] in ("number", "integer"):
             expr["units"] = item.units
         for attr, key in keys.items():
@@ -251,6 +567,47 @@ def _constrain(expr: dict[str, Any], metadata: list[Any]) -> dict[str, Any]:
                 expr["minimum"] = gt + 1
             if isinstance(lt := getattr(item, "lt", None), int):
                 expr["maximum"] = lt - 1
+    return expr
+
+
+def _restrict_devices(
+    expr: dict[str, Any], prefix: str, items: tuple[Any, ...]
+) -> dict[str, Any]:
+    """Add ``{prefix}_classes``/``_protocols``/``_devices`` to ``expr``'s devices.
+
+    Raises
+    ------
+    TypeError
+        If ``expr`` is not a device type, a union of them, or either or None.
+    """
+    kind = expr.get("kind")
+    if kind == "optional":
+        return {**expr, "of": _restrict_devices(expr["of"], prefix, items)}
+    options = expr.get("options", []) if kind == "union" else [expr]
+    if not options or any(o.get("kind") != "device" for o in options):
+        what = "Excluding" if prefix == "exclude" else "Including"
+        raise TypeError(
+            f"{what} only applies to a device class or protocol, a union of them, "
+            "or one of those or None; e.g. use list[Annotated[Motor, ...]] for a list"
+        )
+    restricted = [_restrict_device(o, prefix, items) for o in options]
+    return {**expr, "options": restricted} if kind == "union" else restricted[0]
+
+
+def _restrict_device(
+    expr: dict[str, Any], prefix: str, items: tuple[Any, ...]
+) -> dict[str, Any]:
+    expr = dict(expr)
+    for item in items:
+        if isinstance(item, str):
+            key, name = "devices", item
+        elif getattr(item, "_is_protocol", False):
+            key, name = "protocols", item.__name__
+        else:
+            key, name = "classes", qualified_name(item)
+        names = expr.setdefault(f"{prefix}_{key}", [])
+        if name not in names:
+            names.append(name)
     return expr
 
 
@@ -462,11 +819,15 @@ def plan_catalog(namespace: Mapping[str, Any], revision: int = 0) -> dict[str, A
         The catalog's revision.
     """
     device_paths = {id(obj): path for path, obj in _walk_namespace(namespace).items()}
-    plans = {
-        name: describe_plan(name, obj, device_paths)
-        for name, obj in sorted(namespace.items())
-        if not name.startswith("_") and is_plan(obj)
-    }
+    plans = {}
+    for name, obj in sorted(namespace.items()):
+        if name.startswith("_") or not is_plan(obj):
+            continue
+        try:
+            plans[name] = describe_plan(name, obj, device_paths)
+        except TypeError:
+            # e.g. Excluding on a non-device parameter; the rest are still usable.
+            logger.exception("Plan %r left out of the catalog", name)
     return {"schema_version": SCHEMA_VERSION, "revision": revision, "plans": plans}
 
 

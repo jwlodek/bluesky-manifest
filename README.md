@@ -108,6 +108,16 @@ A client offers a device for a `device` parameter only if the device's registry
 entry has all the required `protocols` (and one of the `classes`, if any are
 given).
 
+Device parameters can rule devices out: `Annotated[Movable, Excluding(Slits)]`
+takes any movable but slits, and `Including(...)` makes exceptions, by class,
+protocol or device name. `Annotated[Crop, Inline()]` asks forms to show a small
+dataclass's fields on one line.
+
+Two checks help clients working with Python values: `type_mismatch(expr, value)`
+says why a value (enum members and dataclass instances included) doesn't fit a
+type expression, and `hint_mismatch(hint, expr)` why values of a type hint may
+not, e.g. whether a plan's return type fits another plan's parameter.
+
 ### Reading a catalog
 
 `load_catalog` reads and validates a catalog file into the pydantic models,

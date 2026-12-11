@@ -81,14 +81,14 @@ Every type is an object with a `kind`:
 | `string`   | `min_length`, `max_length`, `pattern`                                                            | `str`                                |
 | `literal`  | `values`                                                                                         | `Literal["a", "b"]`                  |
 | `enum`     | `name`, `choices` (each a `value`, plus optional `label` and `description`)                      | an `Enum` subclass                   |
-| `device`   | `protocols` (all required), `classes` (any one of), `signals`                                    | a device class or protocol           |
+| `device`   | `protocols` (all required), `classes` (any one of), `signals`, `exclude_*`/`include_*`           | a device class or protocol           |
 | `plan`     | `names`                                                                                          | a plan passed as an argument         |
 | `sequence` | `items`, `min_items`, `max_items`, `unique`                                                      | `list[T]`, `Sequence[T]`             |
 | `tuple`    | `items` (one type per position)                                                                  | `tuple[A, B]`                        |
 | `mapping`  | `values`, `min_items`, `max_items`                                                               | `dict[str, T]`                       |
 | `union`    | `options`                                                                                        | `A \| B`                             |
 | `optional` | `of`                                                                                             | `T \| None`                          |
-| `record`   | `name`, `description`, `fields`                                                                  | a dataclass; see [Records](#records) |
+| `record`   | `name`, `description`, `fields`, `inline`                                                        | a dataclass; see [Records](#records) |
 | `any`      | `python` (the annotation, for display)                                                           | anything else                        |
 
 ### Which devices satisfy a `device` type
@@ -99,7 +99,31 @@ A device node satisfies `{"kind": "device", ...}` if all of these hold:
 2. if `classes` is given, at least one of them is in the node's `classes`.
    The node lists every public device class it inherits from, so this is an
    `isinstance` check;
-3. the node is not a signal, unless `signals` is true.
+3. the node is not a signal, unless `signals` is true;
+4. the node is not *excluded*, unless it is *included*. It is excluded if one
+   of `exclude_classes` is in its `classes`, one of `exclude_protocols` in its
+   `protocols`, or its path (with its canonical top-level name) is in
+   `exclude_devices`; and included likewise by `include_classes`,
+   `include_protocols` and `include_devices`.
+
+`Annotated` metadata sets the last two: `Excluding(*items)` excludes, and
+`Including(*items)` includes, device classes, bluesky protocols, or device
+names (paths such as `"stage.x"`). They only annotate a device class or
+protocol, a union of them, or either `| None`; restrict a list's items with
+`list[Annotated[Motor, Excluding(...)]]`. Anywhere else, the plan is left out
+of the catalog with the error logged. For example,
+
+```python
+def align(
+    motor: Annotated[Movable, Excluding(Slits), Including(SimMotor)],
+    stage: Annotated[Movable, Excluding(Slits), Including("sample_x")],
+): ...
+```
+
+offers every movable but slits, though including any `SimMotor` slits for
+`motor` and the `sample_x` device for `stage`. Classes must be public device
+classes (not named with a leading `_`), as the registry lists no others; a bad
+argument raises `TypeError` when the plan is defined.
 
 The candidates are every top-level device and every descendant, addressed by
 [path](#device-paths). The same check validates user input, so the dropdown
@@ -143,7 +167,8 @@ from bluesky_manifest import write_catalog
 write_catalog(get_ipython().user_ns, "catalog.yml")
 ```
 
-`Units` is `bluesky_manifest.Units`; the other constraints are
+`Units`, `Inline`, `Excluding` and `Including` are in `bluesky_manifest`; the
+other constraints are
 [annotated-types](https://github.com/annotated-types/annotated-types):
 
 | Metadata                                 | Applies to                  | Gives                                              |
@@ -205,7 +230,7 @@ check a `PlanCall` with an off-the-shelf validator:
 | `boolean`                           | `type`                                                              |
 | `string`                            | `type`, `minLength`, `maxLength`, `pattern`                         |
 | `literal`, `enum`                   | `enum` of the values                                                |
-| `device`                            | `{"$device": path}`; with a registry, `path` is one of the devices that satisfy the type |
+| `device`                            | `{"$device": path}`; with a registry, `path` is one of the devices that satisfy the type, exclusions included |
 | `plan`                              | `{"$plan": name}`, from `names` if given                            |
 | `sequence`                          | `array`, `items`, `minItems`, `maxItems`, `uniqueItems`             |
 | `tuple`                             | `array` with `prefixItems`                                          |
@@ -268,6 +293,9 @@ Each field has a `name`, `type`, `required`, `default`, `description` and
   `Attributes` section.
 - Records may nest, and may appear inside `sequence`, `optional` and `union`
   types. Devices are checked at every depth.
+- `Annotated[Record, Inline()]` sets `inline`: forms show the record's fields
+  on one line, each after its label, rather than as a sub-form; e.g. for a
+  crop's four edges.
 - The class must use the `__init__` that `@dataclass` generates, since the
   record is built from its fields as keyword arguments.
 

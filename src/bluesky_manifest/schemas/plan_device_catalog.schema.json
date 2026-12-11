@@ -318,6 +318,58 @@
           "default": false,
           "description": "True to also accept bare signals.",
           "type": "boolean"
+        },
+        "exclude_classes": {
+          "default": [],
+          "description": "Devices that are instances of any of these don't fit.",
+          "items": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exclude_protocols": {
+          "default": [],
+          "description": "Devices satisfying any of these don't fit.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exclude_devices": {
+          "default": [],
+          "description": "Registry paths of devices that don't fit.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_classes": {
+          "default": [],
+          "description": "Excluded devices that are instances of these fit anyway.",
+          "items": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_protocols": {
+          "default": [],
+          "description": "Excluded devices satisfying any of these fit anyway.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_devices": {
+          "default": [],
+          "description": "Registry paths of excluded devices that fit anyway.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -866,6 +918,11 @@
             "$ref": "#/$defs/RecordField"
           },
           "type": "array"
+        },
+        "inline": {
+          "default": false,
+          "description": "Show the fields on one line in forms, not a sub-form.",
+          "type": "boolean"
         }
       },
       "required": [
