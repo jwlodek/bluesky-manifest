@@ -118,6 +118,22 @@ def test_aliases_are_only_allowed_on_top_level_devices():
         )
 
 
+def test_datakeys_follow_event_model_and_keep_extra_keys():
+    node = {"classes": ["x.Signal"], "protocols": [], "signal": True}
+    datakey = {"dtype": "number", "shape": [], "source": "ca://x", "custom": 1}
+    registry = DeviceRegistry.from_dict(
+        {"revision": 0, "devices": {"s": {**node, "datakey": datakey}}}
+    )
+    assert registry.to_dict()["devices"]["s"]["datakey"] == datakey
+    with pytest.raises(ValidationError):
+        DeviceRegistry.from_dict(
+            {
+                "revision": 0,
+                "devices": {"s": {**node, "datakey": {**datakey, "dtype": "float"}}},
+            }
+        )
+
+
 def test_committed_schema_is_generated_from_the_models():
     # Regenerate with: uv run bluesky-manifest-schema
     assert json.loads(SCHEMA_PATH.read_text()) == catalog_schema()

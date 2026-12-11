@@ -52,8 +52,20 @@
     },
     "DataKey": {
       "additionalProperties": true,
-      "description": "The node's own event-model ``DataKey``, as ``describe()`` returns it.",
+      "description": "The node's own event-model ``DataKey``, as ``describe()`` returns it.\n\nevent-model's definition, but keeping any extra keys a device adds, as\nevent-model's own JSON Schema allows. (pydantic applies this to the nested\n``limits`` too, which event-model's schema keeps closed.)",
       "properties": {
+        "choices": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "dims": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "dtype": {
           "enum": [
             "string",
@@ -63,6 +75,48 @@
             "integer"
           ],
           "type": "string"
+        },
+        "dtype_numpy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            }
+          ]
+        },
+        "external": {
+          "type": "string"
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits"
+        },
+        "object_name": {
+          "type": "string"
+        },
+        "precision": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "shape": {
           "items": {
@@ -81,20 +135,14 @@
           "type": "string"
         },
         "units": {
-          "type": "string"
-        },
-        "precision": {
-          "type": "integer"
-        },
-        "choices": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "limits": {
-          "additionalProperties": true,
-          "type": "object"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -362,6 +410,103 @@
       },
       "required": [
         "kind"
+      ],
+      "type": "object"
+    },
+    "Limits": {
+      "additionalProperties": true,
+      "description": "Epics limits:\nhttps://docs.epics-controls.org/en/latest/getting-started/EPICS_Intro.html#channel-access",
+      "properties": {
+        "alarm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LimitsRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "control": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LimitsRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "display": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LimitsRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hysteresis": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RdsRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warning": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LimitsRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LimitsRange": {
+      "additionalProperties": true,
+      "properties": {
+        "high": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "low": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "high",
+        "low"
       ],
       "type": "object"
     },
@@ -650,6 +795,23 @@
       },
       "required": [
         "kind"
+      ],
+      "type": "object"
+    },
+    "RdsRange": {
+      "additionalProperties": true,
+      "description": "RDS (Read different than set) parameters range.\n\n\nhttps://tango-controls.readthedocs.io/en/latest/development/device-api/attribute-alarms.html#the-read-different-than-set-rds-alarm",
+      "properties": {
+        "time_difference": {
+          "type": "number"
+        },
+        "value_difference": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "time_difference",
+        "value_difference"
       ],
       "type": "object"
     },

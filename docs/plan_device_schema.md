@@ -301,7 +301,7 @@ Pydantic models and `TypedDict`s can be described the same way.
 | `read_format`   | `hinted`, `read`, `config`, `none` | How its parent reads it.                                                               |
 | `hinted_fields` | list                  | Data keys of its hinted fields, in definition order.                                                |
 | `set_type`      | type expression       | What `set()` accepts (`Movable` nodes). Lets a client build the right setpoint editor.              |
-| `datakey`       | `DataKey`             | Its own data key from `describe()`: dtype, shape, units, precision, limits, choices.                |
+| `datakey`       | `DataKey`             | Its own data key from `describe()`: dtype, shape, units, precision, limits, choices. event-model's `DataKey`, with any extra keys kept. |
 | `index`         | `int` or `str`        | On `DeviceVector` and `DeviceMap` nodes: children are addressed as `[1]` or `['x']`.                |
 | `children`      | object                | Child name (or index, as a string) to node.                                                         |
 | `aliases`       | list                  | Top-level only: other names bound to the same object.                                               |

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
+from event_model.documents import event_descriptor as event_model
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -25,6 +26,7 @@ from pydantic import (
     StringConstraints,
     TypeAdapter,
     WithJsonSchema,
+    with_config,
 )
 
 SCHEMA_VERSION = 1
@@ -497,18 +499,14 @@ class PlanCall(_Model):
 # -- Devices ------------------------------------------------------------------
 
 
-class DataKey(BaseModel):
-    """The node's own event-model ``DataKey``, as ``describe()`` returns it."""
+@with_config(ConfigDict(extra="allow"))
+class DataKey(event_model.DataKey):
+    """The node's own event-model ``DataKey``, as ``describe()`` returns it.
 
-    model_config = ConfigDict(extra="allow", frozen=True, strict=True)
-
-    dtype: Literal["string", "number", "array", "boolean", "integer"]
-    shape: list[int | None]
-    source: str
-    units: str | None = None
-    precision: int | None = None
-    choices: list[str] | None = None
-    limits: dict[str, Any] | None = None
+    event-model's definition, but keeping any extra keys a device adds, as
+    event-model's own JSON Schema allows. (pydantic applies this to the nested
+    ``limits`` too, which event-model's schema keeps closed.)
+    """
 
 
 class DeviceNode(_Model):
