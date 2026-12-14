@@ -110,7 +110,8 @@ given).
 
 Device parameters can rule devices out: `Annotated[Movable, Excluding(Slits)]`
 takes any movable but slits, and `Including(...)` makes exceptions, by class,
-protocol or device name. `Annotated[Crop, Inline()]` asks forms to show a small
+protocol or device name. `Only("theta", "stage.x")` allows just the named
+devices, and `Excluding("stage.y")` rules one out by name. `Annotated[Crop, Inline()]` asks forms to show a small
 dataclass's fields on one line.
 
 Two checks help clients working with Python values: `type_mismatch(expr, value)`

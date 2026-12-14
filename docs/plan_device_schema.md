@@ -81,7 +81,7 @@ Every type is an object with a `kind`:
 | `string`   | `min_length`, `max_length`, `pattern`                                                            | `str`                                |
 | `literal`  | `values`                                                                                         | `Literal["a", "b"]`                  |
 | `enum`     | `name`, `choices` (each a `value`, plus optional `label` and `description`)                      | an `Enum` subclass                   |
-| `device`   | `protocols` (all required), `classes` (any one of), `signals`, `exclude_*`/`include_*`           | a device class or protocol           |
+| `device`   | `protocols` (all required), `classes` (any one of), `signals`, `exclude_*`/`include_*`, `only_devices` | a device class or protocol           |
 | `plan`     | `names`                                                                                          | a plan passed as an argument         |
 | `sequence` | `items`, `min_items`, `max_items`, `unique`                                                      | `list[T]`, `Sequence[T]`             |
 | `tuple`    | `items` (one type per position)                                                                  | `tuple[A, B]`                        |
@@ -104,7 +104,9 @@ A device node satisfies `{"kind": "device", ...}` if all of these hold:
    of `exclude_classes` is in its `classes`, one of `exclude_protocols` in its
    `protocols`, or its path (with its canonical top-level name) is in
    `exclude_devices`; and included likewise by `include_classes`,
-   `include_protocols` and `include_devices`.
+   `include_protocols` and `include_devices`;
+5. if `only_devices` is given, the node's path (with its canonical top-level
+   name) is one of them.
 
 `Annotated` metadata sets the last two: `Excluding(*items)` excludes, and
 `Including(*items)` includes, device classes, bluesky protocols, or device
@@ -124,6 +126,12 @@ offers every movable but slits, though including any `SimMotor` slits for
 `motor` and the `sample_x` device for `stage`. Classes must be public device
 classes (see [Qualified names](#qualified-names)), as the registry lists no others; a bad
 argument raises `TypeError` when the plan is defined.
+
+To allow only certain devices by name, use `Only(*names)`, e.g.
+`Annotated[Movable, Only("theta", "stage.x")]`. A listed device must still fit
+the type and not be excluded. `Excluding("name")` is the opposite: every
+fitting device but the named ones. Without a registry, `validate_call` still
+restricts the device to the listed names.
 
 The candidates are every top-level device and every descendant, addressed by
 [path](#device-paths). The same check validates user input, so the dropdown
@@ -167,7 +175,8 @@ from bluesky_manifest import write_catalog
 write_catalog(get_ipython().user_ns, "catalog.yml")
 ```
 
-`Units`, `Doc`, `Inline`, `Excluding` and `Including` are in `bluesky_manifest`; the
+`Units`, `Doc`, `Inline`, `Excluding`, `Including` and `Only` are in
+`bluesky_manifest`; the
 other constraints are
 [annotated-types](https://github.com/annotated-types/annotated-types):
 

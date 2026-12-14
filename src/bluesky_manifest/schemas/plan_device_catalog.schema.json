@@ -370,6 +370,14 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "only_devices": {
+          "default": [],
+          "description": "If given, only devices at these registry paths fit.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [

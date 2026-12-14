@@ -178,6 +178,30 @@ class Including:
         object.__setattr__(self, "items", items)
 
 
+@dataclasses.dataclass(frozen=True, init=False)
+class Only:
+    """``Annotated`` metadata allowing only the named devices.
+
+    Takes device names (registry paths, e.g. ``"stage.x"``):
+    ``Annotated[Movable, Only("theta", "stage.x")]`` offers just those two. A
+    listed device must still fit the hinted type and not be excluded; to rule
+    devices out by name instead, use :class:`Excluding`. Usable where
+    :class:`Excluding` is.
+
+    Raises
+    ------
+    TypeError
+        If there are no names, or one isn't a string.
+    """
+
+    names: tuple[str, ...]
+
+    def __init__(self, *names: str):
+        if not names or not all(isinstance(n, str) for n in names):
+            raise TypeError("Only takes device names, e.g. Only('stage.x')")
+        object.__setattr__(self, "names", names)
+
+
 def set_type(obj: Movable[Any]) -> type | None:
     """Return the value type ``obj.set`` takes, or None if it can't be determined."""
     if isinstance(obj, Signal) and obj.datatype is not None:
@@ -371,6 +395,8 @@ def _device_mismatch(source: dict[str, Any], target: dict[str, Any]) -> str | No
                 return f"{cls.__name__} is not {name}"
         if issubclass(cls, _SIGNAL_TYPES) and not target.get("signals", False):
             return f"{cls.__name__} is a signal, not a device"
+        if target.get("only_devices"):
+            return "only named devices fit, which a type can't guarantee"
         if (reason := _exclusion_mismatch(cls, target, protocols)) is not None:
             return reason
     return None
@@ -543,7 +569,7 @@ _CONSTRAINT_KEYS = {
 def _constrain(expr: dict[str, Any], metadata: list[Any]) -> dict[str, Any]:
     """Apply ``Annotated`` metadata.
 
-    That is ``Units``, ``Inline``, ``Excluding``, ``Including``, and
+    That is ``Units``, ``Inline``, ``Excluding``, ``Including``, ``Only``, and
     annotated-types constraints.
     """
     expr = dict(expr)
@@ -559,6 +585,9 @@ def _constrain(expr: dict[str, Any], metadata: list[Any]) -> dict[str, Any]:
             continue
         if isinstance(item, Including):
             expr = _restrict_devices(expr, "include", item.items)
+            continue
+        if isinstance(item, Only):
+            expr = _restrict_devices(expr, "only", item.names)
             continue
         if isinstance(item, Units) and expr["kind"] in ("number", "integer"):
             expr["units"] = item.units
@@ -597,7 +626,7 @@ def _restrict_devices(
         return {**expr, "of": _restrict_devices(expr["of"], prefix, items)}
     options = expr.get("options", []) if kind == "union" else [expr]
     if not options or any(o.get("kind") != "device" for o in options):
-        what = "Excluding" if prefix == "exclude" else "Including"
+        what = {"exclude": "Excluding", "include": "Including"}.get(prefix, "Only")
         raise TypeError(
             f"{what} only applies to a device class or protocol, a union of them, "
             "or one of those or None; e.g. use list[Annotated[Motor, ...]] for a list"

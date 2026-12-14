@@ -173,7 +173,9 @@ class _Types:
 
     def _device(self, expr: DeviceType) -> type[BaseModel]:
         path: Any = Annotated[str, Field(pattern=_DEVICE_PATH)]
-        if self.registry is not None:
+        if self.registry is None and expr.only_devices:
+            path = Literal[tuple(expr.only_devices)]  # type: ignore[valid-type]
+        elif self.registry is not None:
             paths = self.registry.find(expr)
             if paths:
                 path = Literal[tuple(paths)]  # type: ignore[valid-type]

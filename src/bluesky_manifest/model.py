@@ -188,6 +188,9 @@ class DeviceType(_Model):
     include_devices: list[str] = Field(
         [], description="Registry paths of excluded devices that fit anyway."
     )
+    only_devices: list[str] = Field(
+        [], description="If given, only devices at these registry paths fit."
+    )
 
 
 class PlanType(_Model):
@@ -687,7 +690,8 @@ class DeviceNode(_Model):
         listed (if any), and be a device rather than a signal unless ``expr``
         accepts signals. It must also not be excluded (by ``exclude_classes``,
         ``exclude_protocols``, or its registry ``path`` in ``exclude_devices``)
-        unless it is included (likewise by the ``include_*`` lists).
+        unless it is included (likewise by the ``include_*`` lists). If
+        ``only_devices`` is given, its ``path`` must be one of them.
         Any other kind of type is not satisfied.
         """
         expr = as_type(expr)
@@ -698,6 +702,8 @@ class DeviceNode(_Model):
         if not set(expr.protocols) <= set(self.protocols):
             return False
         if expr.classes and not any(c in self.classes for c in expr.classes):
+            return False
+        if expr.only_devices and path not in expr.only_devices:
             return False
         return not self._listed(expr, "exclude", path) or self._listed(
             expr, "include", path

@@ -13,6 +13,7 @@ from bluesky_manifest import (
     Excluding,
     Including,
     Inline,
+    Only,
     PlanCatalog,
     hint_mismatch,
     plan_catalog,
@@ -182,3 +183,38 @@ def test_inline_marks_a_record_to_show_on_one_line():
     assert not errors, [e.message for e in errors[:3]]
     with pytest.raises(TypeError, match="only for dataclasses"):
         type_expr(Annotated[int, Inline()])
+
+
+def test_only_allows_just_the_named_devices(namespace):
+    registry = DeviceRegistry.from_namespace(namespace, describe=False)
+    expr = type_expr(Annotated[Stage, Only("slit1", "holder.slit", "nope")])
+    assert expr["only_devices"] == ["slit1", "holder.slit", "nope"]
+    assert sorted(registry.find(expr)) == ["holder.slit", "slit1"]
+    # Listed devices must still fit the type and not be excluded.
+    expr = type_expr(
+        Annotated[Slit, Only("stage", "slit1", "slit2"), Excluding("slit2")]
+    )
+    assert registry.find(expr) == ["slit1"]
+    assert hint_mismatch(Slit, expr) is not None
+
+
+def only_plan(stage: Annotated[Stage | None, Only("stage", "slit1")] = None):
+    yield from bps.null()
+
+
+def test_calls_are_checked_against_the_named_devices():
+    catalog = PlanCatalog.from_namespace({"only_plan": only_plan})
+    ok = {"plan": "only_plan", "args": [{"$device": "slit1"}]}
+    bad = {"plan": "only_plan", "args": [{"$device": "slit2"}]}
+    # Even without a registry, only the named devices are accepted.
+    assert validate_call(catalog, ok) == []
+    [error] = validate_call(catalog, bad)
+    assert error == "stage.$device: 'slit2' is not 'stage' or 'slit1'"
+
+
+@pytest.mark.parametrize("bad", [(), (Slit,), (1,)])
+def test_only_takes_device_names(bad):
+    with pytest.raises(TypeError, match="Only"):
+        Only(*bad)
+    with pytest.raises(TypeError, match="only applies to a device"):
+        type_expr(Annotated[int, Only("stage")])
