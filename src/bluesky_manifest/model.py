@@ -28,6 +28,7 @@ from pydantic import (
     StringConstraints,
     TypeAdapter,
     WithJsonSchema,
+    model_validator,
     with_config,
 )
 
@@ -270,6 +271,19 @@ class RecordType(_Model):
     )
 
 
+class CyclerType(_Model):
+    """The ``*args`` of a plan, in repeating groups of these types.
+
+    E.g. ``motor1, start1, stop1, motor2, start2, stop2`` for a ``scan``. Only
+    the type of a ``var_positional`` parameter.
+    """
+
+    kind: Literal["cycler"]
+    items: Annotated[list[TypeExpr], Field(min_length=1)]
+    min_groups: Annotated[int, Field(ge=0)] = 1
+    max_groups: Annotated[int, Field(ge=0)] | None = None
+
+
 class AnyType(_Model):
     """Anything; a form can't build it."""
 
@@ -293,6 +307,7 @@ TYPE_MODELS: tuple[type[_Model], ...] = (
     UnionType,
     OptionalType,
     RecordType,
+    CyclerType,
     AnyType,
 )
 
@@ -312,6 +327,7 @@ TypeExpr = Annotated[
     | UnionType
     | OptionalType
     | RecordType
+    | CyclerType
     | AnyType,
     Field(discriminator="kind"),
     # Defined in bluesky_manifest.schema; allOf stops pydantic resolving the $ref.
@@ -344,6 +360,8 @@ def device_types(expr: TypeExpr | Mapping[str, Any]) -> list[DeviceType]:
         children = [expr.of]
     elif isinstance(expr, RecordType):
         children = [f.type for f in expr.fields]
+    elif isinstance(expr, CyclerType):
+        children = list(expr.items)
     return [d for child in children for d in device_types(child)]
 
 
@@ -387,6 +405,8 @@ def type_mismatch(expr: TypeExpr | Mapping[str, Any] | None, value: Any) -> str 
         return _length_mismatch(value, expr.min_length, expr.max_length)
     if isinstance(expr, SequenceType | TupleType):
         return _items_mismatch(expr, value)
+    if isinstance(expr, CyclerType):
+        return _cycler_mismatch(expr, value)
     if isinstance(expr, MappingType):
         if not isinstance(value, Mapping):
             return f"{value!r} is not a mapping"
@@ -451,6 +471,23 @@ def _items_mismatch(expr: SequenceType | TupleType, value: Any) -> str | None:
     return None
 
 
+def _cycler_mismatch(expr: CyclerType, value: Any) -> str | None:
+    if isinstance(value, str | bytes) or not isinstance(value, Sequence):
+        return f"{value!r} is not a sequence"
+    size = len(expr.items)
+    if len(value) % size:
+        return f"{len(value)} arguments don't make groups of {size}"
+    groups = len(value) // size
+    if groups < expr.min_groups:
+        return f"{groups} groups is fewer than {expr.min_groups}"
+    if expr.max_groups is not None and groups > expr.max_groups:
+        return f"{groups} groups is more than {expr.max_groups}"
+    for i, item in enumerate(value):
+        if (reason := type_mismatch(expr.items[i % size], item)) is not None:
+            return reason
+    return None
+
+
 def _record_mismatch(expr: RecordType, value: Any) -> str | None:
     for f in expr.fields:
         if isinstance(value, Mapping):
@@ -492,6 +529,12 @@ class Parameter(_Model):
     def has_default(self) -> bool:
         """Whether the catalog gives a default; ``None`` is a valid default."""
         return "default" in self.model_fields_set
+
+    @model_validator(mode="after")
+    def _cycler_only_for_args(self) -> Parameter:
+        if isinstance(self.type, CyclerType) and self.kind != "var_positional":
+            raise ValueError("a cycler type is only for a var_positional parameter")
+        return self
 
 
 class PlanDescription(_Model):

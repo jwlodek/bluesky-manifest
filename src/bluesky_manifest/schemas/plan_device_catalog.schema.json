@@ -50,6 +50,37 @@
       ],
       "type": "object"
     },
+    "CyclerType": {
+      "additionalProperties": false,
+      "description": "The ``*args`` of a plan, in repeating groups of these types.\n\nE.g. ``motor1, start1, stop1, motor2, start2, stop2`` for a ``scan``. Only\nthe type of a ``var_positional`` parameter.",
+      "properties": {
+        "kind": {
+          "const": "cycler",
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/TypeExpr"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "min_groups": {
+          "default": 1,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_groups": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "items"
+      ],
+      "type": "object"
+    },
     "DataKey": {
       "additionalProperties": true,
       "description": "The node's own event-model ``DataKey``, as ``describe()`` returns it.\n\nevent-model's definition, but keeping any extra keys a device adds, as\nevent-model's own JSON Schema allows. (pydantic applies this to the nested\n``limits`` too, which event-model's schema keeps closed.)",
@@ -1235,6 +1266,9 @@
         },
         {
           "$ref": "#/$defs/RecordType"
+        },
+        {
+          "$ref": "#/$defs/CyclerType"
         },
         {
           "$ref": "#/$defs/AnyType"

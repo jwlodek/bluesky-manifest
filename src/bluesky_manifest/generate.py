@@ -23,7 +23,7 @@ import types
 import typing
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import bluesky.protocols
 import docstring_parser
@@ -202,6 +202,71 @@ class Only:
         object.__setattr__(self, "names", names)
 
 
+@dataclasses.dataclass(frozen=True)
+class WithSignals:
+    """``Annotated`` metadata letting a device parameter take bare signals too.
+
+    A device type only offers devices by default, so a ``Movable`` parameter
+    doesn't list every writable signal on the beamline.
+    ``Annotated[Movable, WithSignals()]`` accepts ``det.acquire_time`` as well.
+    Usable where :class:`Excluding` is.
+    """
+
+
+@dataclasses.dataclass(frozen=True, init=False)
+class Cycler:
+    """``Annotated`` metadata giving the repeating groups of a ``*args`` parameter.
+
+    bluesky plans take e.g. ``motor1, start1, stop1, motor2, start2, stop2`` as
+    ``*args: Movable | float``. ``Cycler`` says how they group, for forms and
+    validation::
+
+        def scan(*args: Annotated[Movable | float, Cycler(Movable, float, float)])
+
+    Each item is a type hint, so ``Annotated`` units and bounds work. Every
+    item must fit the parameter's own hint. ``min_groups`` and ``max_groups``
+    bound the number of groups. Only for a ``*args`` parameter.
+
+    Raises
+    ------
+    TypeError
+        If there are no items or the group bounds are inconsistent.
+    """
+
+    items: tuple[Any, ...]
+    min_groups: int
+    max_groups: int | None
+
+    def __init__(self, *items: Any, min_groups: int = 1, max_groups: int | None = None):
+        if not items:
+            raise TypeError("Cycler takes the type of each item in a group")
+        if min_groups < 0 or (max_groups is not None and max_groups < min_groups):
+            raise TypeError("Cycler needs 0 <= min_groups <= max_groups")
+        object.__setattr__(self, "items", items)
+        object.__setattr__(self, "min_groups", min_groups)
+        object.__setattr__(self, "max_groups", max_groups)
+
+
+# bluesky's plans move signals as well as devices.
+_MOVER = Annotated[Movable, WithSignals()]
+_FLOAT_RANGE = Cycler(_MOVER, float, float)
+_POSITIONS = Cycler(_MOVER, list[float])
+#: Cyclers of bluesky's own plans, whose ``*args`` are annotated only as
+#: ``Movable | Any``. ``grid_scan`` is left out: its groups vary in length.
+KNOWN_CYCLERS: dict[str, Cycler] = {
+    "bluesky.plan_stubs.mv": Cycler(_MOVER, Any),
+    "bluesky.plan_stubs.mvr": Cycler(_MOVER, float),
+    "bluesky.plans.scan": _FLOAT_RANGE,
+    "bluesky.plans.rel_scan": _FLOAT_RANGE,
+    "bluesky.plans.inner_product_scan": _FLOAT_RANGE,
+    "bluesky.plans.relative_inner_product_scan": _FLOAT_RANGE,
+    "bluesky.plans.list_scan": _POSITIONS,
+    "bluesky.plans.rel_list_scan": _POSITIONS,
+    "bluesky.plans.list_grid_scan": _POSITIONS,
+    "bluesky.plans.rel_list_grid_scan": _POSITIONS,
+}
+
+
 def set_type(obj: Movable[Any]) -> type | None:
     """Return the value type ``obj.set`` takes, or None if it can't be determined."""
     if isinstance(obj, Signal) and obj.datatype is not None:
@@ -317,6 +382,13 @@ def _subtype_mismatch(source: dict[str, Any], target: dict[str, Any]) -> str | N
             reason := _subtype_mismatch(source["values"], target["values"])
         ) is not None:
             return f"a value may not fit: {reason}"
+        return None
+    if s == t == "cycler":
+        if len(source["items"]) != len(target["items"]):
+            return f"its groups have {len(source['items'])} items"
+        for a, b in zip(source["items"], target["items"], strict=True):
+            if (reason := _subtype_mismatch(a, b)) is not None:
+                return f"a group item may not fit: {reason}"
         return None
     if s == t == "record":
         if source.get("name") == target.get("name"):
@@ -569,7 +641,8 @@ _CONSTRAINT_KEYS = {
 def _constrain(expr: dict[str, Any], metadata: list[Any]) -> dict[str, Any]:
     """Apply ``Annotated`` metadata.
 
-    That is ``Units``, ``Inline``, ``Excluding``, ``Including``, ``Only``, and
+    That is ``Units``, ``Inline``, ``Excluding``, ``Including``, ``Only``,
+    ``WithSignals``, ``Cycler``, and
     annotated-types constraints.
     """
     expr = dict(expr)
@@ -588,6 +661,12 @@ def _constrain(expr: dict[str, Any], metadata: list[Any]) -> dict[str, Any]:
             continue
         if isinstance(item, Only):
             expr = _restrict_devices(expr, "only", item.names)
+            continue
+        if isinstance(item, Cycler):
+            expr = _cycler(expr, item)
+            continue
+        if isinstance(item, WithSignals):
+            expr = _with_signals(expr)
             continue
         if isinstance(item, Units) and expr["kind"] in ("number", "integer"):
             expr["units"] = item.units
@@ -608,6 +687,48 @@ def _constrain(expr: dict[str, Any], metadata: list[Any]) -> dict[str, Any]:
                 expr["minimum"] = gt + 1
             if isinstance(lt := getattr(item, "lt", None), int):
                 expr["maximum"] = lt - 1
+    return expr
+
+
+def _with_signals(expr: dict[str, Any]) -> dict[str, Any]:
+    """Set ``signals`` on ``expr``'s device types.
+
+    Raises
+    ------
+    TypeError
+        If ``expr`` is not a device type, a union of them, or either or None.
+    """
+    kind = expr.get("kind")
+    if kind == "optional":
+        return {**expr, "of": _with_signals(expr["of"])}
+    options = expr.get("options", []) if kind == "union" else [expr]
+    if not options or any(o.get("kind") != "device" for o in options):
+        raise TypeError(
+            "WithSignals only applies to a device class or protocol, a union of "
+            "them, or one of those or None"
+        )
+    allowed = [{**o, "signals": True} for o in options]
+    return {**expr, "options": allowed} if kind == "union" else allowed[0]
+
+
+def _cycler(hint_expr: dict[str, Any], cycler: Cycler) -> dict[str, Any]:
+    """Return the ``cycler`` type of ``*args`` hinted as ``hint_expr``.
+
+    Raises
+    ------
+    TypeError
+        If an item doesn't fit the parameter's own hint.
+    """
+    for item in cycler.items:
+        if (reason := hint_mismatch(item, hint_expr)) is not None:
+            raise TypeError(f"Cycler item {item!r} doesn't fit the hint: {reason}")
+    expr: dict[str, Any] = {
+        "kind": "cycler",
+        "items": [type_expr(i) for i in cycler.items],
+        "min_groups": cycler.min_groups,
+    }
+    if cycler.max_groups is not None:
+        expr["max_groups"] = cycler.max_groups
     return expr
 
 
@@ -710,7 +831,7 @@ def _gui_buildable(expr: dict[str, Any]) -> bool:
         return any(_gui_buildable(o) for o in expr["options"])
     if kind == "sequence":
         return _gui_buildable(expr["items"])
-    if kind == "tuple":
+    if kind in ("tuple", "cycler"):
         return all(_gui_buildable(i) for i in expr["items"])
     if kind == "mapping":
         return _gui_buildable(expr["values"])
@@ -815,19 +936,27 @@ def describe_plan(
     """
     base, bound = _unwrap_partial(function)
     hints = _type_hints(base)
+    known = KNOWN_CYCLERS.get(qualified_name(base) or "")
     descriptions = _docstring_descriptions(base, "param")
     parameters = []
     for p in inspect.signature(function).parameters.values():
         if p.name in bound:
             continue
         hint = hints.get(p.name, p.annotation)
+        if known is not None and p.kind is p.VAR_POSITIONAL and not _has_cycler(hint):
+            empty = hint is inspect.Parameter.empty
+            hint = Annotated[Any if empty else hint, known]
         expr = _any(None) if hint is inspect.Parameter.empty else type_expr(hint)
+        _check_cyclers(name, p, expr)
         variadic = p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
         entry: dict[str, Any] = {
             "name": p.name,
             "kind": p.kind.name.lower(),
             "type": expr,
-            "required": p.default is p.empty and not variadic,
+            # A cycler of at least one group needs some arguments.
+            "required": expr.get("min_groups", 0) > 0
+            if expr["kind"] == "cycler"
+            else p.default is p.empty and not variadic,
         }
         if p.default is not p.empty:
             try:
@@ -847,6 +976,32 @@ def describe_plan(
     if not all(_gui_buildable(p["type"]) for p in parameters if p["required"]):
         plan["gui_supported"] = False
     return plan
+
+
+def _has_cycler(hint: Any) -> bool:
+    return typing.get_origin(hint) is typing.Annotated and any(
+        isinstance(m, Cycler) for m in typing.get_args(hint)[1:]
+    )
+
+
+def _check_cyclers(plan: str, p: inspect.Parameter, expr: dict[str, Any]):
+    """Raise TypeError unless a ``cycler`` type is a ``*args`` parameter's own."""
+    nested = expr.get("items") if expr["kind"] == "cycler" else [expr]
+    if expr["kind"] == "cycler" and p.kind is not p.VAR_POSITIONAL:
+        raise TypeError(f"{plan}: Cycler is only for *args, not {p.name!r}")
+    if any(_contains_cycler(e) for e in nested or []):
+        raise TypeError(f"{plan}: Cycler can't be nested, as in {p.name!r}")
+
+
+def _contains_cycler(expr: dict[str, Any]) -> bool:
+    if expr.get("kind") == "cycler":
+        return True
+    children = [expr.get(k) for k in ("items", "values", "of")]
+    children += expr.get("options", []) + [f["type"] for f in expr.get("fields", [])]
+    flat = [
+        c for child in children for c in (child if isinstance(child, list) else [child])
+    ]
+    return any(_contains_cycler(c) for c in flat if isinstance(c, dict))
 
 
 def plan_catalog(namespace: Mapping[str, Any], revision: int = 0) -> dict[str, Any]:

@@ -43,6 +43,7 @@ from pydantic_core import PydanticCustomError
 from bluesky_manifest.model import (
     AnyType,
     BooleanType,
+    CyclerType,
     DeviceRegistry,
     DeviceType,
     EnumType,
@@ -142,6 +143,11 @@ class _Types:
             return self._union(expr)
         if isinstance(expr, RecordType):
             return self._record(expr)
+        if isinstance(expr, CyclerType):
+            # One tuple per group; validate_call groups a call's flat *args.
+            group = tuple[tuple(self(i) for i in expr.items)]  # type: ignore[misc]
+            groups = Field(min_length=expr.min_groups, max_length=expr.max_groups)
+            return Annotated[list[Annotated[group, Strict(False)]], groups]
         assert isinstance(expr, AnyType)
         return JsonValue
 
@@ -265,7 +271,7 @@ def _json_types(expr: TypeExpr) -> list[str]:
             else [c.value for c in expr.choices]
         )
         return list(dict.fromkeys(_json_type(v) for v in values))
-    if isinstance(expr, SequenceType | TupleType):
+    if isinstance(expr, SequenceType | TupleType | CyclerType):
         return ["array"]
     if isinstance(expr, DeviceType | PlanType | RecordType | MappingType):
         return ["object"]
@@ -383,7 +389,10 @@ def call_model(
     for p in plan.parameters:
         annotation = types(p.type)
         attribute = _attribute(p.name)
-        if p.kind == "var_positional":
+        if p.kind == "var_positional" and isinstance(p.type, CyclerType):
+            default = Field(alias=p.name) if p.required else Field([], alias=p.name)
+            fields[attribute] = (annotation, default)
+        elif p.kind == "var_positional":
             fields[attribute] = (list[annotation], Field([], alias=p.name))  # type: ignore[valid-type]
         elif p.kind == "var_keyword":
             fields[attribute] = (dict[str, annotation], Field({}, alias=p.name))  # type: ignore[valid-type]
@@ -441,6 +450,14 @@ def call_schema(
         "prefixItems": [properties[p.name] for p in positional],
         "items": properties[var_args.name]["items"] if var_args else False,
     }
+    if var_args is not None and isinstance(var_args.type, CyclerType):
+        # JSON Schema can't say "repeating groups", so this only checks that
+        # each argument fits some item of a group, and the fewest arguments.
+        group = properties[var_args.name]["items"]["prefixItems"]
+        args["items"] = {"anyOf": list({json.dumps(g): g for g in group}.values())}
+        size = len(var_args.type.items)
+        if var_args.type.min_groups:
+            args["minItems"] = len(positional) + size * var_args.type.min_groups
     kwargs: dict[str, Any] = {
         "type": "object",
         "properties": {p.name: properties[p.name] for p in keyword},
@@ -520,7 +537,12 @@ def validate_call(
         call_model(plan, registry).model_validate(_bind(plan, call))
     except ValidationError as error:
         var_kwargs = {p.name for p in plan.parameters if p.kind == "var_keyword"}
-        messages = [_message(e, var_kwargs) for e in error.errors()]
+        cyclers = {
+            p.name: len(p.type.items)
+            for p in plan.parameters
+            if isinstance(p.type, CyclerType)
+        }
+        messages = [_message(e, var_kwargs, cyclers) for e in error.errors()]
         return list(dict.fromkeys(messages))
     return []
 
@@ -536,7 +558,11 @@ def _bind(plan: PlanDescription, call: Mapping[str, Any]) -> dict[str, Any]:
     bound = {p.name: a for p, a in zip(positional, args, strict=False)}
     var_args = next((p for p in params if p.kind == "var_positional"), None)
     if var_args is not None:
-        bound[var_args.name] = args[len(positional) :]
+        rest = args[len(positional) :]
+        if isinstance(var_args.type, CyclerType):
+            size = len(var_args.type.items)
+            rest = [rest[i : i + size] for i in range(0, len(rest), size)]
+        bound[var_args.name] = rest
     var_kwargs = next((p for p in params if p.kind == "var_keyword"), None)
     keyword = {p.name for p in params if p.kind in _KEYWORD}
     for key, value in call.get("kwargs", {}).items():
@@ -573,9 +599,45 @@ def _structure_errors(plan: PlanDescription, call: Mapping[str, Any]) -> list[st
         elif key not in keyword and not has_var_kwargs:
             errors.append(f"{key}: unexpected argument")
     for p in params:
+        if p.kind == "var_positional":
+            continue
         if p.required and p.name not in given and p.name not in kwargs:
             errors.append(f"{p.name}: missing required argument")
+    cycler = next((p for p in params if isinstance(p.type, CyclerType)), None)
+    if cycler is not None:
+        errors += _group_errors(cycler, len(args) - len(positional))
     return errors
+
+
+def _group_errors(param: Parameter, count: int) -> list[str]:
+    """Check the number of ``*args`` makes whole groups, as many as allowed."""
+    expr = param.type
+    assert isinstance(expr, CyclerType)
+    size, count = len(expr.items), max(count, 0)
+    pattern = ", ".join(_kind_label(i) for i in expr.items)
+    if count % size:
+        return [
+            f"{param.name}: {count} arguments don't make whole groups of "
+            f"{size} ({pattern})"
+        ]
+    groups = count // size
+    if groups < expr.min_groups:
+        return [
+            f"{param.name}: needs at least {expr.min_groups} group(s) of ({pattern})"
+        ]
+    if expr.max_groups is not None and groups > expr.max_groups:
+        return [
+            f"{param.name}: takes at most {expr.max_groups} group(s) of ({pattern})"
+        ]
+    return []
+
+
+def _kind_label(expr: TypeExpr) -> str:
+    if isinstance(expr, DeviceType):
+        return "device"
+    if isinstance(expr, EnumType | RecordType):
+        return expr.name.rsplit(".", 1)[-1]
+    return expr.kind
 
 
 _TYPE_ERRORS = {
@@ -592,9 +654,15 @@ _TYPE_ERRORS = {
 }
 
 
-def _message(error: Any, var_kwargs: set[str]) -> str:
+def _message(
+    error: Any, var_kwargs: set[str], cyclers: Mapping[str, int] | None = None
+) -> str:
     """Return ``"<argument>: <problem>"`` for one pydantic error."""
     loc = [s for s in error["loc"] if not (isinstance(s, str) and s.startswith(_TAG))]
+    size = (cyclers or {}).get(loc[0]) if loc else None
+    if size and len(loc) >= 3 and isinstance(loc[1], int) and isinstance(loc[2], int):
+        # Name a grouped *args item by its position in the call: args[4].
+        loc = [loc[0], loc[1] * size + loc[2], *loc[3:]]
     kind = error["type"]
     ctx = error.get("ctx") or {}
     value = _short_repr(error["input"])

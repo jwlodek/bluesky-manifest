@@ -16,6 +16,8 @@ import sys
 from pathlib import Path
 from tempfile import gettempdir
 
+from bluesky.plan_stubs import mv  # noqa: F401
+from bluesky.plans import scan  # noqa: F401
 from bluesky.run_engine import RunEngine
 from ophyd_async.core import (
     StaticFilenameProvider,
@@ -44,6 +46,7 @@ from bluesky_manifest.examples.sim_beamline import (  # noqa: F401
     line_scan,
     list_scan,
     measure_sample,
+    move_stage,
     set_exposure,
 )
 from bluesky_manifest.model import RecordType
@@ -197,7 +200,67 @@ def calls(catalog: PlanCatalog) -> list[tuple[str, dict[str, Value]]]:
                 },
             },
         ),
+        (
+            "bluesky scan of two motors; its *args groups are built in",
+            {
+                "plan": "scan",
+                "args": [
+                    [{"$device": "det"}],
+                    {"$device": "stage.x"},
+                    -1,
+                    1,
+                    {"$device": "stage.y"},
+                    0,
+                    2,
+                ],
+                "kwargs": {"num": 5},
+            },
+        ),
+        (
+            "bluesky mv of a motor and a detector setting",
+            {
+                "plan": "mv",
+                "args": [
+                    {"$device": "theta"},
+                    30,
+                    {"$device": "det.acquire_time"},
+                    0.2,
+                ],
+            },
+        ),
+        (
+            "move two stage axes with a Cycler-annotated plan",
+            {
+                "plan": "move_stage",
+                "args": [{"$device": "stage.x"}, 1.5, {"$device": "stage.y"}, -2],
+            },
+        ),
         # Invalid calls.
+        (
+            "bluesky scan with an unfinished motor group",
+            {
+                "plan": "scan",
+                "args": [[{"$device": "det"}], {"$device": "theta"}, 0],
+            },
+        ),
+        (
+            "move three axes, one too far",
+            {
+                "plan": "move_stage",
+                "args": [
+                    {"$device": "stage.x"},
+                    1,
+                    {"$device": "stage.y"},
+                    12,
+                    {"$device": "theta"},
+                    0,
+                ],
+            },
+        ),
+        (
+            "move with the position before the axis",
+            {"plan": "move_stage", "args": [1.5, {"$device": "stage.x"}]},
+        ),
         ("unknown plan", {"plan": "move_to_the_moon"}),
         (
             "count zero times, with a string delay",

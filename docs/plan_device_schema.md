@@ -89,6 +89,7 @@ Every type is an object with a `kind`:
 | `union`    | `options`                                                                                        | `A \| B`                             |
 | `optional` | `of`                                                                                             | `T \| None`                          |
 | `record`   | `name`, `description`, `fields`, `inline`                                                        | a dataclass; see [Records](#records) |
+| `cycler`   | `items` (one type per position in a group), `min_groups`, `max_groups`                           | `*args` in repeating groups; see [Cyclers](#cyclers) |
 | `any`      | `python` (the annotation, for display)                                                           | anything else                        |
 
 ### Which devices satisfy a `device` type
@@ -99,7 +100,9 @@ A device node satisfies `{"kind": "device", ...}` if all of these hold:
 2. if `classes` is given, at least one of them is in the node's `classes`.
    The node lists every public device class it inherits from, so this is an
    `isinstance` check;
-3. the node is not a signal, unless `signals` is true;
+3. the node is not a signal, unless `signals` is true (set it with
+   `Annotated[Movable, WithSignals()]`; by default a `Movable` parameter
+   doesn't offer every writable signal);
 4. the node is not *excluded*, unless it is *included*. It is excluded if one
    of `exclude_classes` is in its `classes`, one of `exclude_protocols` in its
    `protocols`, or its path (with its canonical top-level name) is in
@@ -132,6 +135,37 @@ To allow only certain devices by name, use `Only(*names)`, e.g.
 the type and not be excluded. `Excluding("name")` is the opposite: every
 fitting device but the named ones. Without a registry, `validate_call` still
 restricts the device to the listed names.
+
+### Cyclers
+
+bluesky plans take several motors in one `*args`, as repeating groups:
+`scan(dets, motor1, start1, stop1, motor2, start2, stop2, num=5)`. A
+`cycler` type, the type of a `var_positional` parameter only, says what each
+position in a group is:
+
+```python
+def move_stage(
+    *moves: Annotated[Movable | float, Cycler(Movable, Annotated[float, Units("mm")], max_groups=2)],
+): ...
+```
+
+gives `{kind: cycler, items: [{kind: device, ...}, {kind: number, units: mm}],
+min_groups: 1, max_groups: 2}`. Each item must fit the parameter's own hint.
+With `min_groups` above 0 the parameter is `required`. A `PlanCall` still
+passes the arguments flat in `args`; `validate_call` checks they make whole
+groups and names a bad one by its position in `*args`, e.g. `moves[3]`.
+`call_model` takes them as a list of groups (one list per group). JSON Schema
+can't describe repeating groups, so `call_schema` only checks that each
+argument fits some item of a group, and the fewest arguments.
+
+bluesky's own plans annotate these `*args` only as `Movable | Any`, so their
+cyclers are built in (`KNOWN_CYCLERS`): `mv` (`Movable`, any value), `mvr`,
+`scan`, `rel_scan`, `inner_product_scan` and `relative_inner_product_scan`
+(`Movable`, start, stop), and `list_scan`, `rel_list_scan`, `list_grid_scan`
+and `rel_list_grid_scan` (`Movable`, list of positions). Their motors accept
+signals too. `grid_scan` is left out, as its groups vary in length. `mv` isn't
+`gui_supported`, as its values can be anything; a client can take the value's
+type from the chosen device's `set_type`.
 
 The candidates are every top-level device and every descendant, addressed by
 [path](#device-paths). The same check validates user input, so the dropdown
@@ -175,7 +209,8 @@ from bluesky_manifest import write_catalog
 write_catalog(get_ipython().user_ns, "catalog.yml")
 ```
 
-`Units`, `Doc`, `Inline`, `Excluding`, `Including` and `Only` are in
+`Units`, `Doc`, `Inline`, `Excluding`, `Including`, `Only`, `WithSignals` and
+`Cycler` are in
 `bluesky_manifest`; the
 other constraints are
 [annotated-types](https://github.com/annotated-types/annotated-types):
@@ -254,6 +289,7 @@ check a `PlanCall` with an off-the-shelf validator:
 | `mapping`                           | `object`, `additionalProperties`, `minProperties`, `maxProperties`  |
 | `union`, `optional`                 | `anyOf` (with `null` for `optional`); in Python, only the option the value is meant for is checked, so errors are about that option |
 | `record`                            | `object` with `$record` fixed to the record's name and a property per field |
+| `cycler`                            | items of `args` after the positional parameters, each fitting some item of a group |
 | `any`                               | `{}`                                                                |
 
 `call_schema(plan, registry)` rearranges the model's schema into the schema of

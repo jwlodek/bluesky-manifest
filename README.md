@@ -111,7 +111,13 @@ given).
 Device parameters can rule devices out: `Annotated[Movable, Excluding(Slits)]`
 takes any movable but slits, and `Including(...)` makes exceptions, by class,
 protocol or device name. `Only("theta", "stage.x")` allows just the named
-devices, and `Excluding("stage.y")` rules one out by name. `Annotated[Crop, Inline()]` asks forms to show a small
+devices, and `Excluding("stage.y")` rules one out by name. Device parameters
+only take devices, not bare signals, unless annotated `WithSignals()`.
+
+`*args` that come in groups, like bluesky's `motor, start, stop, ...`, are
+described with `Cycler`: `*args: Annotated[Movable | float, Cycler(Movable,
+float, float)]`. bluesky's own `scan`, `mv`, `list_scan` and friends get theirs
+automatically. `Annotated[Crop, Inline()]` asks forms to show a small
 dataclass's fields on one line.
 
 Two checks help clients working with Python values: `type_mismatch(expr, value)`
@@ -201,8 +207,9 @@ single value, for any draft 2020-12 validator.
 [examples/sim_beamline.py](examples/sim_beamline.py) is a small startup script
 for a simulated beamline. It creates a `RunEngine` and some ophyd-async sim
 devices (`SimStage`, `SimPointDetector`, `SimBlobDetector`, `SimMotor` and a
-soft signal), imports six plans, writes the catalog of its own namespace, and
-then validates calls against it (`calls()`, 11 valid and 21 invalid), printing
+soft signal), imports seven plans and bluesky's own `scan` and `mv`, writes the catalog of
+its own namespace, and then validates calls against it (`calls()`, 14 valid and
+24 invalid), printing
 what is wrong with each. The calls are plain `PlanCall` dictionaries, read the
 `GridSetup` record's name from the catalog, and give enum arguments by value,
 so they need nothing from the beamline's namespace:
@@ -242,6 +249,8 @@ rather than `__main__`. Between them they show:
 | `measure_sample`  | a regex `pattern` on a string, a size-limited `dict`, and `Doc` descriptions |
 | `grid_scan`       | a dataclass parameter (`record`) holding a device class and devices |
 | `set_exposure`    | a concrete device class (`SimPointDetector`) and a `Literal`       |
+| `move_stage`      | a `Cycler`: `*moves` in groups of axis and position                |
+| `scan`, `mv`      | bluesky's plans, whose `*args` cyclers are built in                |
 
 The generated file is
 [examples/sim_beamline_catalog.yml](examples/sim_beamline_catalog.yml).

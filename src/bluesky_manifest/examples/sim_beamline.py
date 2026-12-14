@@ -20,7 +20,7 @@ from annotated_types import Ge, Gt, Le, Len, MaxLen, MinLen
 from bluesky.protocols import Movable, Readable
 from ophyd_async.sim import SimPointDetector, SimStage
 
-from bluesky_manifest import Doc, Units
+from bluesky_manifest import Cycler, Doc, Units
 
 
 class ShutterMode(enum.Enum):
@@ -180,3 +180,19 @@ def set_exposure(
     """
     seconds = exposure / 1000 if unit_hint == "ms" else exposure
     yield from bps.mv(detector.acquire_time, seconds)
+
+
+def move_stage(
+    *moves: Annotated[
+        Movable | float,
+        Cycler(Movable, Annotated[float, Units("mm"), Ge(-10), Le(10)], max_groups=2),
+    ],
+):
+    """Move up to two axes, each to a position within +/- 10 mm.
+
+    Parameters
+    ----------
+    moves : Movable or float
+        Pairs of axis and position: ``stage.x, 1.5, stage.y, -2``.
+    """
+    yield from bps.mv(*moves)

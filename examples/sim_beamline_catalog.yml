@@ -211,6 +211,138 @@ plans:
       required: false
       default: null
       description: Up to 10 extra metadata entries.
+  move_stage:
+    name: move_stage
+    module: bluesky_manifest.examples.sim_beamline
+    description: Move up to two axes, each to a position within +/- 10 mm.
+    parameters:
+    - name: moves
+      kind: var_positional
+      type:
+        kind: cycler
+        items:
+        - kind: device
+          protocols:
+          - Movable
+        - kind: number
+          units: mm
+          minimum: -10
+          maximum: 10
+        min_groups: 1
+        max_groups: 2
+      required: true
+      description: 'Pairs of axis and position: ``stage.x, 1.5, stage.y, -2``.'
+  mv:
+    name: mv
+    module: bluesky.plan_stubs
+    description: Move one or more devices to a setpoint. Wait for all to complete.
+    parameters:
+    - name: args
+      kind: var_positional
+      type:
+        kind: cycler
+        items:
+        - kind: device
+          protocols:
+          - Movable
+          signals: true
+        - kind: any
+          python: Any
+        min_groups: 1
+      required: true
+      description: device1, value1, device2, value2, ...
+    - name: group
+      kind: keyword_only
+      type:
+        kind: optional
+        of:
+          kind: any
+          python: Hashable
+      required: false
+      default: null
+      description: Used to mark these as a unit to be waited on.
+    - name: timeout
+      kind: keyword_only
+      type:
+        kind: optional
+        of:
+          kind: number
+      required: false
+      default: null
+      description: Specify a maximum time that the move(s) can be waited for.
+    - name: kwargs
+      kind: var_keyword
+      type:
+        kind: any
+        python: Any
+      required: false
+      description: passed to obj.set()
+    gui_supported: false
+  scan:
+    name: scan
+    module: bluesky.plans
+    description: Scan over one multi-motor trajectory.
+    parameters:
+    - name: detectors
+      kind: positional_or_keyword
+      type:
+        kind: sequence
+        items:
+          kind: device
+          protocols:
+          - Readable
+      required: true
+      description: list of 'readable' objects
+    - name: args
+      kind: var_positional
+      type:
+        kind: cycler
+        items:
+        - kind: device
+          protocols:
+          - Movable
+          signals: true
+        - kind: number
+        - kind: number
+        min_groups: 1
+      required: true
+    - name: num
+      kind: keyword_only
+      type:
+        kind: optional
+        of:
+          kind: integer
+      required: false
+      default: null
+      description: number of points
+    - name: per_step
+      kind: keyword_only
+      type:
+        kind: optional
+        of:
+          kind: union
+          options:
+          - kind: any
+            python: Callable
+          - kind: any
+            python: Callable
+      required: false
+      default: null
+      description: hook for customizing action of inner loop (messages per step).
+        See docstring of :func:`bluesky.plan_stubs.one_nd_step` (the default) for
+        details.
+    - name: md
+      kind: keyword_only
+      type:
+        kind: optional
+        of:
+          kind: mapping
+          values:
+            kind: any
+            python: Any
+      required: false
+      default: null
+      description: metadata
   set_exposure:
     name: set_exposure
     module: bluesky_manifest.examples.sim_beamline
