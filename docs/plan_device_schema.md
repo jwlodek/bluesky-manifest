@@ -161,9 +161,12 @@ argument fits some item of a group, and the fewest arguments.
 bluesky's own plans annotate these `*args` only as `Movable | Any`, so their
 cyclers are built in (`KNOWN_CYCLERS`): `mv` (`Movable`, any value), `mvr`,
 `scan`, `rel_scan`, `inner_product_scan` and `relative_inner_product_scan`
-(`Movable`, start, stop), and `list_scan`, `rel_list_scan`, `list_grid_scan`
-and `rel_list_grid_scan` (`Movable`, list of positions). Their motors accept
-signals too. `grid_scan` is left out, as its groups vary in length. `mv` isn't
+(`Movable`, start, stop), `grid_scan` and `rel_grid_scan` (`Movable`, start,
+stop, num), and `list_scan`, `rel_list_scan`, `list_grid_scan` and
+`rel_list_grid_scan` (`Movable`, list of positions). Their motors accept
+signals too. Grid scans are described in their current form, with snaking set
+by the `snake_axes` keyword; the older form, with a snake bool after every
+motor but the first, isn't one repeating group, so `validate_call` rejects it. `mv` isn't
 `gui_supported`, as its values can be anything; a client can take the value's
 type from the chosen device's `set_type`.
 

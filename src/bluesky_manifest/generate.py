@@ -251,8 +251,11 @@ class Cycler:
 _MOVER = Annotated[Movable, WithSignals()]
 _FLOAT_RANGE = Cycler(_MOVER, float, float)
 _POSITIONS = Cycler(_MOVER, list[float])
+_GRID = Cycler(_MOVER, float, float, int)
 #: Cyclers of bluesky's own plans, whose ``*args`` are annotated only as
-#: ``Movable | Any``. ``grid_scan`` is left out: its groups vary in length.
+#: ``Movable | Any``. Grid scans take the current form, motor, start, stop, num,
+#: with snaking set by ``snake_axes``; the older form with a snake bool after
+#: every motor but the first doesn't fit one repeating group.
 KNOWN_CYCLERS: dict[str, Cycler] = {
     "bluesky.plan_stubs.mv": Cycler(_MOVER, Any),
     "bluesky.plan_stubs.mvr": Cycler(_MOVER, float),
@@ -260,6 +263,8 @@ KNOWN_CYCLERS: dict[str, Cycler] = {
     "bluesky.plans.rel_scan": _FLOAT_RANGE,
     "bluesky.plans.inner_product_scan": _FLOAT_RANGE,
     "bluesky.plans.relative_inner_product_scan": _FLOAT_RANGE,
+    "bluesky.plans.grid_scan": _GRID,
+    "bluesky.plans.rel_grid_scan": _GRID,
     "bluesky.plans.list_scan": _POSITIONS,
     "bluesky.plans.rel_list_scan": _POSITIONS,
     "bluesky.plans.list_grid_scan": _POSITIONS,

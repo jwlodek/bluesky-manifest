@@ -86,8 +86,9 @@ def test_bluesky_plans_get_their_cyclers_without_annotations(catalog):
         "protocols": ["Movable"],
         "signals": True,
     }
-    # Groups of varying length can't be described.
-    assert args("grid_scan")["kind"] == "any"
+    # Grid scans in the current form; snaking is set by snake_axes.
+    kinds = [i["kind"] for i in args("grid_scan")["items"]]
+    assert kinds == ["device", "number", "number", "integer"]
 
 
 @pytest.mark.parametrize(
