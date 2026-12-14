@@ -284,6 +284,31 @@ class CyclerType(_Model):
     max_groups: Annotated[int, Field(ge=0)] | None = None
 
 
+class TypeArgumentType(_Model):
+    """A type argument of the device chosen for another parameter or item.
+
+    E.g. ``value: T`` with ``motor: Movable[T]`` is ``Movable``'s argument 0
+    for whichever device is passed as ``motor``: its node's ``type_arguments``.
+    Exactly one of ``parameter`` (a plan parameter) or ``item`` (a position in
+    the same ``cycler`` group) names the device.
+    """
+
+    kind: Literal["type_argument"]
+    generic: QualifiedName = Field(description="The generic, e.g. Movable.")
+    index: Annotated[int, Field(ge=0)] = 0
+    parameter: Identifier | None = None
+    item: Annotated[int, Field(ge=0)] | None = None
+    fallback: TypeExpr | None = Field(
+        None, description="If the device's argument isn't known (the TypeVar's bound)."
+    )
+
+    @model_validator(mode="after")
+    def _one_source(self) -> TypeArgumentType:
+        if (self.parameter is None) == (self.item is None):
+            raise ValueError("give exactly one of parameter or item")
+        return self
+
+
 class AnyType(_Model):
     """Anything; a form can't build it."""
 
@@ -308,6 +333,7 @@ TYPE_MODELS: tuple[type[_Model], ...] = (
     OptionalType,
     RecordType,
     CyclerType,
+    TypeArgumentType,
     AnyType,
 )
 
@@ -328,6 +354,7 @@ TypeExpr = Annotated[
     | OptionalType
     | RecordType
     | CyclerType
+    | TypeArgumentType
     | AnyType,
     Field(discriminator="kind"),
     # Defined in bluesky_manifest.schema; allOf stops pydantic resolving the $ref.
@@ -342,27 +369,37 @@ def as_type(expr: TypeExpr | Mapping[str, Any]) -> TypeExpr:
     return _TYPE_EXPR.validate_python(expr)
 
 
+def children(expr: TypeExpr) -> list[TypeExpr]:
+    """Return the type expressions directly inside ``expr``."""
+    if isinstance(expr, SequenceType):
+        return [expr.items]
+    if isinstance(expr, TupleType | CyclerType):
+        return list(expr.items)
+    if isinstance(expr, MappingType):
+        return [expr.values]
+    if isinstance(expr, UnionType):
+        return list(expr.options)
+    if isinstance(expr, OptionalType):
+        return [expr.of]
+    if isinstance(expr, RecordType):
+        return [f.type for f in expr.fields]
+    return []
+
+
+def walk_types(
+    expr: TypeExpr | Mapping[str, Any], cycler: CyclerType | None = None
+) -> Iterator[tuple[TypeExpr, CyclerType | None]]:
+    """Yield every type in ``expr`` (itself first), with the cycler it is in."""
+    expr = as_type(expr)
+    yield expr, cycler
+    inner = expr if isinstance(expr, CyclerType) else cycler
+    for child in children(expr):
+        yield from walk_types(child, inner)
+
+
 def device_types(expr: TypeExpr | Mapping[str, Any]) -> list[DeviceType]:
     """Return every ``device`` type in ``expr``, at any depth (including records)."""
-    expr = as_type(expr)
-    if isinstance(expr, DeviceType):
-        return [expr]
-    children: list[TypeExpr] = []
-    if isinstance(expr, SequenceType):
-        children = [expr.items]
-    elif isinstance(expr, TupleType):
-        children = list(expr.items)
-    elif isinstance(expr, MappingType):
-        children = [expr.values]
-    elif isinstance(expr, UnionType):
-        children = list(expr.options)
-    elif isinstance(expr, OptionalType):
-        children = [expr.of]
-    elif isinstance(expr, RecordType):
-        children = [f.type for f in expr.fields]
-    elif isinstance(expr, CyclerType):
-        children = list(expr.items)
-    return [d for child in children for d in device_types(child)]
+    return [t for t, _ in walk_types(expr) if isinstance(t, DeviceType)]
 
 
 def type_mismatch(expr: TypeExpr | Mapping[str, Any] | None, value: Any) -> str | None:
@@ -382,6 +419,9 @@ def type_mismatch(expr: TypeExpr | Mapping[str, Any] | None, value: Any) -> str 
         value = value.value
     if isinstance(expr, AnyType | DeviceType | PlanType):
         return None
+    if isinstance(expr, TypeArgumentType):
+        # Which device it refers to isn't known here.
+        return type_mismatch(expr.fallback, value)
     if isinstance(expr, OptionalType):
         return None if value is None else type_mismatch(expr.of, value)
     if isinstance(expr, UnionType):
@@ -549,6 +589,27 @@ class PlanDescription(_Model):
     )
     ui: UiHints | None = None
 
+    @model_validator(mode="after")
+    def _references_name_devices(self) -> PlanDescription:
+        devices = {p.name for p in self.parameters if device_types(p.type)}
+        for p in self.parameters:
+            for expr, cycler in walk_types(p.type):
+                if not isinstance(expr, TypeArgumentType):
+                    continue
+                if expr.parameter is not None and expr.parameter not in devices:
+                    raise ValueError(
+                        f"{p.name}: refers to {expr.parameter!r}, not a device"
+                    )
+                if expr.item is not None and not (
+                    cycler is not None
+                    and expr.item < len(cycler.items)
+                    and device_types(cycler.items[expr.item])
+                ):
+                    raise ValueError(
+                        f"{p.name}: item {expr.item} is not a device in its group"
+                    )
+        return self
+
     def parameter(self, name: str) -> Parameter:
         """Return the parameter called ``name``.
 
@@ -713,8 +774,11 @@ class DeviceNode(_Model):
         None, description="How its parent reads it."
     )
     hinted_fields: list[str] = []
-    #: What ``set()`` accepts, for ``Movable`` nodes.
-    set_type: TypeExpr | None = None
+    type_arguments: dict[QualifiedName, list[TypeExpr]] = Field(
+        {},
+        description="Generic to its type arguments, for the generics it is, "
+        "e.g. bluesky.protocols.Movable: [number] for what set() accepts.",
+    )
     datakey: DataKey | None = None
     index: Literal["int", "str"] | None = Field(
         None,
@@ -763,6 +827,11 @@ class DeviceNode(_Model):
             or set(protocols) & set(self.protocols)
             or (path is not None and path in devices)
         )
+
+    def type_argument(self, generic: str, index: int = 0) -> TypeExpr | None:
+        """Return argument ``index`` of ``generic`` for this node, if known."""
+        arguments = self.type_arguments.get(generic, [])
+        return arguments[index] if index < len(arguments) else None
 
     def child_path(self, path: str, key: str) -> str:
         """Return the path of child ``key`` of this node, at ``path``."""

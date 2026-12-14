@@ -44,6 +44,7 @@ from bluesky_manifest.model import (
     AnyType,
     BooleanType,
     CyclerType,
+    DeviceNode,
     DeviceRegistry,
     DeviceType,
     EnumType,
@@ -60,10 +61,12 @@ from bluesky_manifest.model import (
     SequenceType,
     StringType,
     TupleType,
+    TypeArgumentType,
     TypeExpr,
     UnionType,
     Value,
     as_type,
+    walk_types,
 )
 from bluesky_manifest.schema import DIALECT, tidy
 
@@ -86,10 +89,41 @@ _TAGS = ("$device", "$plan", "$record")
 class _Types:
     """Build the pydantic type of each type expression, with one registry."""
 
-    def __init__(self, registry: DeviceRegistry | None):
+    def __init__(
+        self,
+        registry: DeviceRegistry | None,
+        arguments: Mapping[str, Any] | None = None,
+    ):
         self.registry = registry
+        # A call's arguments by name, to resolve ``type_argument`` references
+        # from the devices chosen. Without them, a reference is its fallback.
+        self.arguments = arguments
+        self.group: list[Any] | None = None
+        self.parameter: str | None = None
         self.models: dict[str, type[BaseModel]] = {}
         self.names: set[str] = set()
+
+    def _node(self, value: Any) -> DeviceNode | None:
+        """Return the registry node a device value names, if it names one."""
+        if self.registry is None or not isinstance(value, Mapping):
+            return None
+        path = value.get("$device")
+        try:
+            return self.registry.node(path) if isinstance(path, str) else None
+        except KeyError:
+            return None
+
+    def _type_argument(self, expr: TypeArgumentType) -> Any:
+        resolved = None
+        if self.arguments is not None and expr.parameter is not None:
+            node = self._node(self.arguments.get(expr.parameter))
+            resolved = node and node.type_argument(expr.generic, expr.index)
+        elif self.group is not None and expr.item is not None:
+            device = self.group[expr.item] if expr.item < len(self.group) else None
+            node = self._node(device)
+            resolved = node and node.type_argument(expr.generic, expr.index)
+        expr_type = resolved or expr.fallback
+        return self(expr_type) if expr_type is not None else JsonValue
 
     def __call__(self, expr: TypeExpr) -> Any:  # noqa: C901 - one case per kind
         if isinstance(expr, NumberType):
@@ -144,12 +178,45 @@ class _Types:
         if isinstance(expr, RecordType):
             return self._record(expr)
         if isinstance(expr, CyclerType):
-            # One tuple per group; validate_call groups a call's flat *args.
-            group = tuple[tuple(self(i) for i in expr.items)]  # type: ignore[misc]
-            groups = Field(min_length=expr.min_groups, max_length=expr.max_groups)
-            return Annotated[list[Annotated[group, Strict(False)]], groups]
+            return self._cycler(expr)
+        if isinstance(expr, TypeArgumentType):
+            return self._type_argument(expr)
         assert isinstance(expr, AnyType)
         return JsonValue
+
+    def _cycler(self, expr: CyclerType) -> Any:
+        # One tuple per group; validate_call groups a call's flat *args.
+        groups = Field(min_length=expr.min_groups, max_length=expr.max_groups)
+        refers = any(
+            isinstance(t, TypeArgumentType) and t.item is not None
+            for item in expr.items
+            for t, _ in walk_types(item)
+        )
+        given = self._given_groups()
+        if not refers or given is None:
+            group = tuple[tuple(self(i) for i in expr.items)]  # type: ignore[misc]
+            return Annotated[list[Annotated[group, Strict(False)]], groups]
+        # Items refer to a device in their group, so each group has its types.
+        resolved = []
+        for values in given:
+            self.group = values
+            try:
+                resolved.append(tuple[tuple(self(i) for i in expr.items)])  # type: ignore[misc]
+            finally:
+                self.group = None
+        whole = tuple[tuple(Annotated[g, Strict(False)] for g in resolved)]  # type: ignore[misc]
+        return Annotated[whole, Strict(False)]
+
+    def _given_groups(self) -> list[list[Any]] | None:
+        """Return the call's groups of ``*args``, if it was given as groups."""
+        if self.arguments is None or self.parameter is None:
+            return None
+        value = self.arguments.get(self.parameter)
+        if isinstance(value, list | tuple) and all(
+            isinstance(g, list | tuple) for g in value
+        ):
+            return [list(g) for g in value]
+        return None
 
     def _model(
         self,
@@ -160,7 +227,7 @@ class _Types:
         doc: str | None = None,
     ) -> type[BaseModel]:
         """Return a model of ``expr``, made once per distinct expression."""
-        key = expr.model_dump_json()
+        key = expr.model_dump_json() + json.dumps(self.group, default=str)
         if key not in self.models:
             unique, n = name, 1
             while unique in self.names:
@@ -374,8 +441,12 @@ def call_model(
     Validating a dict of JSON values with it checks every argument's type,
     bounds, lengths, patterns and choices, that required arguments are given,
     and that there are no unknown ones. A ``*args`` parameter takes a list and
-    a ``**kwargs`` parameter a dict. Fields are named after the parameters
-    (with ``_`` appended to the few that clash with ``BaseModel``, e.g. ``json``).
+    a ``**kwargs`` parameter a dict. A ``cycler`` ``*args`` parameter takes a
+    list of groups. With a ``registry``, a ``type_argument`` value is checked
+    against the type argument of the device chosen for it, e.g. ``mv``'s values
+    against what each motor's ``set()`` takes; otherwise against its fallback.
+    Fields are named after the parameters (with ``_`` appended to the few that
+    clash with ``BaseModel``, e.g. ``json``).
 
     Parameters
     ----------
@@ -384,9 +455,41 @@ def call_model(
     registry : DeviceRegistry, optional
         If given, device arguments must be devices that satisfy the parameter.
     """
-    types = _Types(registry)
+    model = _call_model(plan, registry)
+    if registry is None or not _has_references(plan):
+        return model
+
+    def check_references(data: Any) -> Any:
+        # Validate with each reference resolved from the devices chosen.
+        if isinstance(data, Mapping):
+            _call_model(plan, registry, data).model_validate(data)
+        return data
+
+    validators: dict[str, Any] = {
+        "check_references": model_validator(mode="before")(check_references)
+    }
+    return create_model(
+        plan.name, __base__=model, __doc__=plan.description, __validators__=validators
+    )
+
+
+def _has_references(plan: PlanDescription) -> bool:
+    return any(
+        isinstance(t, TypeArgumentType)
+        for p in plan.parameters
+        for t, _ in walk_types(p.type)
+    )
+
+
+def _call_model(
+    plan: PlanDescription,
+    registry: DeviceRegistry | None,
+    arguments: Mapping[str, Any] | None = None,
+) -> type[BaseModel]:
+    types = _Types(registry, arguments)
     fields: dict[str, Any] = {}
     for p in plan.parameters:
+        types.parameter = p.name
         annotation = types(p.type)
         attribute = _attribute(p.name)
         if p.kind == "var_positional" and isinstance(p.type, CyclerType):

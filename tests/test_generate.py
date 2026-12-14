@@ -244,7 +244,10 @@ def test_device_registry_describes_the_tree(namespace):
         "ophyd_async.core.Device",
     ]
     assert {"Movable", "Readable", "Locatable", "Stoppable"} <= set(motor["protocols"])
-    assert motor["set_type"] == {"kind": "number"}
+    # From StandardMovable[float], through Locatable to Movable.
+    assert motor["type_arguments"]["bluesky.protocols.Movable"] == [{"kind": "number"}]
+    # A soft signal's type is set when it's made, so it isn't known.
+    assert "type_arguments" not in devices["temperature"]
     readback = motor["children"]["user_readback"]
     assert readback["signal"] is True
     assert readback["access"] == "r"

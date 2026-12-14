@@ -245,8 +245,19 @@
           },
           "type": "array"
         },
-        "set_type": {
-          "$ref": "#/$defs/TypeExpr"
+        "type_arguments": {
+          "default": {},
+          "description": "Generic to its type arguments, for the generics it is, e.g. bluesky.protocols.Movable: [number] for what set() accepts.",
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+          },
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/TypeExpr"
+            },
+            "type": "array"
+          },
+          "type": "object"
         },
         "datakey": {
           "$ref": "#/$defs/DataKey"
@@ -1161,8 +1172,19 @@
           },
           "type": "array"
         },
-        "set_type": {
-          "$ref": "#/$defs/TypeExpr"
+        "type_arguments": {
+          "default": {},
+          "description": "Generic to its type arguments, for the generics it is, e.g. bluesky.protocols.Movable: [number] for what set() accepts.",
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+          },
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/TypeExpr"
+            },
+            "type": "array"
+          },
+          "type": "object"
         },
         "datakey": {
           "$ref": "#/$defs/DataKey"
@@ -1222,6 +1244,43 @@
       ],
       "type": "object"
     },
+    "TypeArgumentType": {
+      "additionalProperties": false,
+      "description": "A type argument of the device chosen for another parameter or item.\n\nE.g. ``value: T`` with ``motor: Movable[T]`` is ``Movable``'s argument 0\nfor whichever device is passed as ``motor``: its node's ``type_arguments``.\nExactly one of ``parameter`` (a plan parameter) or ``item`` (a position in\nthe same ``cycler`` group) names the device.",
+      "properties": {
+        "kind": {
+          "const": "type_argument",
+          "type": "string"
+        },
+        "generic": {
+          "description": "The generic, e.g. Movable.",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$",
+          "type": "string"
+        },
+        "index": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parameter": {
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "type": "string"
+        },
+        "item": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fallback": {
+          "description": "If the device's argument isn't known (the TypeVar's bound).",
+          "$ref": "#/$defs/TypeExpr"
+        }
+      },
+      "required": [
+        "kind",
+        "generic"
+      ],
+      "type": "object"
+    },
     "TypeExpr": {
       "description": "A parameter, field or setpoint type, as a tree; 'kind' says which.",
       "oneOf": [
@@ -1269,6 +1328,9 @@
         },
         {
           "$ref": "#/$defs/CyclerType"
+        },
+        {
+          "$ref": "#/$defs/TypeArgumentType"
         },
         {
           "$ref": "#/$defs/AnyType"

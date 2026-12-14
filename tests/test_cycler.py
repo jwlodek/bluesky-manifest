@@ -79,7 +79,14 @@ def test_bluesky_plans_get_their_cyclers_without_annotations(catalog):
         return catalog[plan].parameter("args").type.to_dict()
 
     assert [i["kind"] for i in args("scan")["items"]] == ["device", "number", "number"]
-    assert [i["kind"] for i in args("mv")["items"]] == ["device", "any"]
+    # mv's values are whatever each device's set() takes.
+    assert args("mv")["items"][1] == {
+        "kind": "type_argument",
+        "generic": "bluesky.protocols.Movable",
+        "index": 0,
+        "item": 0,
+    }
+    assert catalog["mv"].gui_supported
     # bluesky moves signals too.
     assert args("scan")["items"][0] == {
         "kind": "device",

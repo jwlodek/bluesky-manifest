@@ -90,6 +90,7 @@ Every type is an object with a `kind`:
 | `optional` | `of`                                                                                             | `T \| None`                          |
 | `record`   | `name`, `description`, `fields`, `inline`                                                        | a dataclass; see [Records](#records) |
 | `cycler`   | `items` (one type per position in a group), `min_groups`, `max_groups`                           | `*args` in repeating groups; see [Cyclers](#cyclers) |
+| `type_argument` | `generic`, `index`, `parameter` or `item`, `fallback`                                       | a TypeVar bound by a device; see [Type arguments](#type-arguments) |
 | `any`      | `python` (the annotation, for display)                                                           | anything else                        |
 
 ### Which devices satisfy a `device` type
@@ -166,9 +167,52 @@ stop, num), and `list_scan`, `rel_list_scan`, `list_grid_scan` and
 `rel_list_grid_scan` (`Movable`, list of positions). Their motors accept
 signals too. Grid scans are described in their current form, with snaking set
 by the `snake_axes` keyword; the older form, with a snake bool after every
-motor but the first, isn't one repeating group, so `validate_call` rejects it. `mv` isn't
-`gui_supported`, as its values can be anything; a client can take the value's
-type from the chosen device's `set_type`.
+motor but the first, isn't one repeating group, so `validate_call` rejects it.
+`mv`'s cycler is `Cycler(Movable[T], T)`: each value is whatever its device's
+`set()` takes (see [Type arguments](#type-arguments)).
+
+### Type arguments
+
+A TypeVar ties a value's type to a device's: in
+
+```python
+def set_value[T](dev: Movable[T], value: T): ...
+Cycler(Movable[T], T)
+```
+
+`value` is whatever the device passed as `dev` (or the device in the same
+cycler group) accepts. The TypeVar becomes a reference to that device's type
+argument:
+
+```yaml
+{kind: type_argument, generic: bluesky.protocols.Movable, index: 0,
+ parameter: dev, fallback: {kind: number}}
+```
+
+`parameter` names a device parameter, or `item` a position in the same cycler
+group. The binding hint is a device generic with TypeVar arguments (any
+generic device class or protocol, maybe `Annotated` or `| None`), and
+references work inside other types too (`list[T]`). `fallback` is the TypeVar's
+bound, or the union of its constraints; a TypeVar no device binds is just its
+fallback (or `any`). Both `TypeVar(...)` and `def f[T](...)` work.
+
+A client resolves a reference from the chosen device's node:
+`type_arguments[generic][index]`, else the fallback, else anything goes. A form
+rebuilds the editor when the device changes. `validate_call` and `call_model`
+do the same with a registry; without one, or in `call_schema`, the fallback
+is used.
+
+The registry gives each node's `type_arguments`, for each public generic it
+is, found from its type only:
+
+- its class's generic bases, followed through theirs: `SimMotor` is a
+  `StandardMovable[float]`, so also a `Locatable[float]` and `Movable[float]`;
+- for bluesky's generic protocols, often satisfied without being subclassed,
+  the signatures of the object's methods matched against the protocol's:
+  `def set(self, value: str)` makes it a `Movable[str]`.
+
+An argument still a TypeVar after both, e.g. a soft signal's (its type is set
+when it's made, not by its class), is left out.
 
 The candidates are every top-level device and every descendant, addressed by
 [path](#device-paths). The same check validates user input, so the dropdown
@@ -293,6 +337,7 @@ check a `PlanCall` with an off-the-shelf validator:
 | `union`, `optional`                 | `anyOf` (with `null` for `optional`); in Python, only the option the value is meant for is checked, so errors are about that option |
 | `record`                            | `object` with `$record` fixed to the record's name and a property per field |
 | `cycler`                            | items of `args` after the positional parameters, each fitting some item of a group |
+| `type_argument`                     | the fallback's schema, or `{}`                                      |
 | `any`                               | `{}`                                                                |
 
 `call_schema(plan, registry)` rearranges the model's schema into the schema of
@@ -384,7 +429,7 @@ Pydantic models and `TypedDict`s can be described the same way.
 | `access`        | `r`, `rw`, `w`, `x`   | Signals only.                                                                                       |
 | `read_format`   | `hinted`, `read`, `config`, `none` | How its parent reads it.                                                               |
 | `hinted_fields` | list                  | Data keys of its hinted fields, in definition order.                                                |
-| `set_type`      | type expression       | What `set()` accepts (`Movable` nodes). Lets a client build the right setpoint editor.              |
+| `type_arguments` | object                | Generic (qualified name) to its type arguments, for the generics it is, e.g. `bluesky.protocols.Movable: [{kind: number}]` for what `set()` accepts. See [Type arguments](#type-arguments). |
 | `datakey`       | `DataKey`             | Its own data key from `describe()`: dtype, shape, units, precision, limits, choices. event-model's `DataKey`, with any extra keys kept. |
 | `index`         | `int` or `str`        | On `DeviceVector` and `DeviceMap` nodes: children are addressed as `[1]` or `['x']`.                |
 | `children`      | object                | Child name (or index, as a string) to node.                                                         |
@@ -437,5 +482,5 @@ Until a server provides this format, a client can convert the Queue Server's
 | `kind` (`{"name", "value"}`)                          | `kind`, lower-cased.                                                     |
 | `allowed_devices` `classname`, `components`           | A node with `classes: [classname]`, `protocols` from the `is_readable`, `is_movable` and `is_flyable` flags, and `children` from `components`. |
 
-Records, `set_type`, data keys, the device base classes and the other protocols
+Records, type arguments, data keys, the device base classes and the other protocols
 have no Queue Server equivalent.

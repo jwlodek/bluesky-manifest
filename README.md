@@ -13,7 +13,7 @@ The catalog has two documents:
   with required protocols/classes, `record` for dataclasses, and so on),
   defaults, and descriptions taken from numpydoc/Google/reST docstrings.
 - **`DeviceRegistry`**: every device and signal in the namespace as a tree, with
-  its device classes (by public name), the bluesky protocols it satisfies, what `set()` accepts,
+  its device classes (by public name), the bluesky protocols it satisfies, its type arguments (e.g. what `set()` accepts),
   hinted fields, and each signal's event-model `DataKey`.
 
 The full format is in [docs/plan_device_schema.md](docs/plan_device_schema.md).
@@ -117,7 +117,13 @@ only take devices, not bare signals, unless annotated `WithSignals()`.
 `*args` that come in groups, like bluesky's `motor, start, stop, ...`, are
 described with `Cycler`: `*args: Annotated[Movable | float, Cycler(Movable,
 float, float)]`. bluesky's own `scan`, `mv`, `list_scan` and friends get theirs
-automatically. `Annotated[Crop, Inline()]` asks forms to show a small
+automatically.
+
+A TypeVar ties a value to a device: in `def set_value[T](dev: Movable[T],
+value: T)`, or `Cycler(Movable[T], T)` (as bluesky's `mv` gets), `value` is
+checked against whatever the chosen device's `set()` takes. The registry
+records each device's type arguments (`type_arguments`), found from its class's
+generic bases and its methods' signatures. `Annotated[Crop, Inline()]` asks forms to show a small
 dataclass's fields on one line.
 
 Two checks help clients working with Python values: `type_mismatch(expr, value)`

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import collections.abc
+import contextvars
 import dataclasses
 import enum
 import functools
@@ -38,13 +39,13 @@ from bluesky.run_engine import (
 from ophyd_async.core import (
     DeviceMap,
     DeviceVector,
-    Signal,
     SignalR,
     SignalRW,
     SignalW,
     SignalX,
 )
 
+from bluesky_manifest._generics import type_arguments
 from bluesky_manifest._names import _QUALIFIED_NAME, is_public, qualified_name
 from bluesky_manifest.model import SCHEMA_VERSION, TypeExpr, type_mismatch
 from bluesky_manifest.namespace import DEVICE_BASES, is_connected, is_device_type
@@ -249,6 +250,7 @@ class Cycler:
 
 # bluesky's plans move signals as well as devices.
 _MOVER = Annotated[Movable, WithSignals()]
+_T: Any = typing.TypeVar("_T")  # used as a value, in Cycler
 _FLOAT_RANGE = Cycler(_MOVER, float, float)
 _POSITIONS = Cycler(_MOVER, list[float])
 _GRID = Cycler(_MOVER, float, float, int)
@@ -257,7 +259,8 @@ _GRID = Cycler(_MOVER, float, float, int)
 #: with snaking set by ``snake_axes``; the older form with a snake bool after
 #: every motor but the first doesn't fit one repeating group.
 KNOWN_CYCLERS: dict[str, Cycler] = {
-    "bluesky.plan_stubs.mv": Cycler(_MOVER, Any),
+    # mv's values are whatever each device's set() takes.
+    "bluesky.plan_stubs.mv": Cycler(Annotated[Movable[_T], WithSignals()], _T),
     "bluesky.plan_stubs.mvr": Cycler(_MOVER, float),
     "bluesky.plans.scan": _FLOAT_RANGE,
     "bluesky.plans.rel_scan": _FLOAT_RANGE,
@@ -270,28 +273,6 @@ KNOWN_CYCLERS: dict[str, Cycler] = {
     "bluesky.plans.list_grid_scan": _POSITIONS,
     "bluesky.plans.rel_list_grid_scan": _POSITIONS,
 }
-
-
-def set_type(obj: Movable[Any]) -> type | None:
-    """Return the value type ``obj.set`` takes, or None if it can't be determined."""
-    if isinstance(obj, Signal) and obj.datatype is not None:
-        return obj.datatype
-    set_method = inspect.unwrap(type(obj).set)
-    try:
-        hints = typing.get_type_hints(set_method)
-        params = [p for p in inspect.signature(set_method).parameters if p != "self"]
-    except Exception:
-        hints, params = {}, []
-    hint = hints.get(params[0]) if params else None
-    if isinstance(hint, type):
-        return hint
-    # Generic movables, e.g. StandardMovable[float], declare it on a base class.
-    for cls in type(obj).__mro__:
-        for base in getattr(cls, "__orig_bases__", ()):
-            origin, args = typing.get_origin(base), typing.get_args(base)
-            if hasattr(origin, "set") and args and isinstance(args[0], type):
-                return args[0]
-    return None
 
 
 # -- Type expressions ---------------------------------------------------------
@@ -319,6 +300,11 @@ def hint_mismatch(hint: Any, expr: TypeExpr | Mapping[str, Any]) -> str | None:
 
 def _subtype_mismatch(source: dict[str, Any], target: dict[str, Any]) -> str | None:
     """Return why values of type ``source`` may not fit ``target``, or None."""
+    # A device's type argument isn't known here; use the TypeVar's bound.
+    if source.get("kind") == "type_argument":
+        source = source.get("fallback") or {"kind": "any"}
+    if target.get("kind") == "type_argument":
+        target = target.get("fallback") or {"kind": "any"}
     s, t = source.get("kind"), target.get("kind")
     if t == "any":
         return None
@@ -520,7 +506,52 @@ def _class_satisfies(cls: type, protocol: type) -> bool:
         return bool(members) and all(hasattr(cls, m) for m in members)
 
 
+# TypeVars bound by a device parameter or cycler item, while describing a plan:
+# TypeVar -> the ``type_argument`` reference to use for it.
+_TYPEVAR_REFS: contextvars.ContextVar[Mapping[Any, dict[str, Any]]] = (
+    contextvars.ContextVar("typevar_refs", default=types.MappingProxyType({}))
+)
+
+
+def _typevar(hint: typing.TypeVar) -> dict[str, Any]:
+    """Return a reference to what binds TypeVar ``hint``, else its fallback type."""
+    fallback = None
+    if hint.__bound__ is not None:
+        fallback = type_expr(hint.__bound__)
+    elif hint.__constraints__:
+        fallback = type_expr(typing.Union[hint.__constraints__])  # noqa: UP007
+    ref = _TYPEVAR_REFS.get().get(hint)
+    if ref is None:
+        return fallback or _any(hint)
+    return {**ref, "fallback": fallback} if fallback else dict(ref)
+
+
+def _binders(hint: Any) -> list[tuple[Any, str, int]]:
+    """Return ``(TypeVar, generic, index)`` for each TypeVar device ``hint`` binds.
+
+    That is a device generic with TypeVar arguments, e.g. ``Movable[T]``, maybe
+    ``Annotated`` or ``| None``.
+    """
+    while typing.get_origin(hint) is typing.Annotated:
+        hint = typing.get_args(hint)[0]
+    if typing.get_origin(hint) in (typing.Union, types.UnionType):
+        options = [o for o in typing.get_args(hint) if o is not type(None)]
+        if len(options) != 1:
+            return []
+        return _binders(options[0])
+    origin = typing.get_origin(hint)
+    if not is_device_type(origin) or not is_public(name := qualified_name(origin)):
+        return []
+    return [
+        (arg, name, i)
+        for i, arg in enumerate(typing.get_args(hint))
+        if isinstance(arg, typing.TypeVar)
+    ]
+
+
 def _type_expr(hint: Any, records: set[type]) -> dict[str, Any]:
+    if isinstance(hint, typing.TypeVar):
+        return _typevar(hint)
     if typing.get_origin(hint) is typing.Annotated:
         base, *metadata = typing.get_args(hint)
         return _constrain(_type_expr(base, records), metadata)
@@ -725,11 +756,31 @@ def _cycler(hint_expr: dict[str, Any], cycler: Cycler) -> dict[str, Any]:
         If an item doesn't fit the parameter's own hint.
     """
     for item in cycler.items:
+        if isinstance(item, typing.TypeVar):
+            continue  # resolved from a device when a plan is called
         if (reason := hint_mismatch(item, hint_expr)) is not None:
             raise TypeError(f"Cycler item {item!r} doesn't fit the hint: {reason}")
+    # A TypeVar bound by one item, e.g. Movable[T], refers to it in the others.
+    refs = dict(_TYPEVAR_REFS.get())
+    for position, item in enumerate(cycler.items):
+        for typevar, generic, index in _binders(item):
+            refs.setdefault(
+                typevar,
+                {
+                    "kind": "type_argument",
+                    "generic": generic,
+                    "index": index,
+                    "item": position,
+                },
+            )
+    token = _TYPEVAR_REFS.set(refs)
+    try:
+        items = [type_expr(i) for i in cycler.items]
+    finally:
+        _TYPEVAR_REFS.reset(token)
     expr: dict[str, Any] = {
         "kind": "cycler",
-        "items": [type_expr(i) for i in cycler.items],
+        "items": items,
         "min_groups": cycler.min_groups,
     }
     if cycler.max_groups is not None:
@@ -828,6 +879,8 @@ def _field_default(f: dataclasses.Field) -> Any:
 def _gui_buildable(expr: dict[str, Any]) -> bool:
     """Return True if a form could build a value of type ``expr``."""
     kind = expr["kind"]
+    if kind == "type_argument":
+        return True  # a form takes it from the chosen device
     if kind == "any":
         return False
     if kind == "optional":
@@ -943,6 +996,41 @@ def describe_plan(
     hints = _type_hints(base)
     known = KNOWN_CYCLERS.get(qualified_name(base) or "")
     descriptions = _docstring_descriptions(base, "param")
+    # A TypeVar bound by a device parameter, e.g. ``motor: Movable[T]``, refers
+    # to that device in the other parameters' types.
+    refs: dict[Any, dict[str, Any]] = {}
+    for p in inspect.signature(function).parameters.values():
+        if p.name in bound or p.kind is p.VAR_POSITIONAL:
+            continue
+        for typevar, generic, index in _binders(hints.get(p.name, p.annotation)):
+            refs.setdefault(
+                typevar,
+                {
+                    "kind": "type_argument",
+                    "generic": generic,
+                    "index": index,
+                    "parameter": p.name,
+                },
+            )
+    token = _TYPEVAR_REFS.set(refs)
+    try:
+        return _describe_plan(
+            name, function, device_paths, base, bound, hints, known, descriptions
+        )
+    finally:
+        _TYPEVAR_REFS.reset(token)
+
+
+def _describe_plan(
+    name: str,
+    function: Callable[..., Any],
+    device_paths: Mapping[int, str],
+    base: Any,
+    bound: set[str],
+    hints: dict[str, Any],
+    known: Cycler | None,
+    descriptions: dict[str, str],
+) -> dict[str, Any]:
     parameters = []
     for p in inspect.signature(function).parameters.values():
         if p.name in bound:
@@ -1120,8 +1208,8 @@ def _node(
         node["read_format"] = "hinted"
     if not is_signal and (hinted := _hinted(obj)):
         node["hinted_fields"] = hinted
-    if isinstance(obj, Movable) and (value_type := _set_type(obj)) is not None:
-        node["set_type"] = type_expr(value_type)
+    if arguments := _type_arguments(obj):
+        node["type_arguments"] = arguments
     if is_signal:
         signals.append((node, obj))
     if isinstance(obj, DeviceVector):
@@ -1174,11 +1262,17 @@ def _hinted(obj: Any) -> list[str]:
     return [f for f in fields if isinstance(f, str)]
 
 
-def _set_type(obj: Any) -> type | None:
+def _type_arguments(obj: Any) -> dict[str, list[dict[str, Any]]]:
+    """Return the public generics ``obj`` is, with their type arguments."""
     try:
-        return set_type(obj)
+        found = type_arguments(obj)
     except Exception:
-        return None
+        return {}
+    return {
+        name: [type_expr(a) for a in args]
+        for generic, args in found.items()
+        if is_public(name := qualified_name(generic))
+    }
 
 
 def _child_key(step: str) -> str:
