@@ -405,3 +405,26 @@ def test_classes_named_with_a_private_part_are_left_out(RE):
 
     with pytest.raises(TypeError, match="not a public class"):
         Excluding(SimPointDetectorChannel)
+
+
+def test_registry_marks_mock_and_baseline_devices(RE):
+    from bluesky.preprocessors import SupplementalData
+
+    with init_devices(mock=True):
+        mocked = SimMotor(name="mocked")
+    with init_devices():
+        real = SimMotor(name="real")
+    RE.preprocessors.append(SupplementalData(baseline=[real, mocked.velocity]))
+    devices = device_registry(
+        {"mocked": mocked, "real": real, "RE": RE}, describe=False
+    )["devices"]
+    assert devices["mocked"]["mock"] is True
+    assert devices["mocked"]["children"]["velocity"]["mock"] is True
+    assert "mock" not in devices["real"]
+    assert devices["real"]["baseline"] is True
+    assert devices["mocked"]["children"]["velocity"]["baseline"] is True
+    assert "baseline" not in devices["mocked"]
+    # A SupplementalData in the namespace itself counts too.
+    sd = SupplementalData(baseline=[mocked])
+    devices = device_registry({"mocked": mocked, "sd": sd}, describe=False)["devices"]
+    assert devices["mocked"]["baseline"] is True

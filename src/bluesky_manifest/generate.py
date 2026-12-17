@@ -30,19 +30,23 @@ import bluesky.protocols
 import docstring_parser
 import numpy as np
 import yaml
+from bluesky.preprocessors import SupplementalData
 from bluesky.protocols import Movable
 from bluesky.run_engine import (
+    RunEngine,
     call_in_bluesky_event_loop,
     get_bluesky_event_loop,
     in_bluesky_event_loop,
 )
 from ophyd_async.core import (
+    Device,
     DeviceMap,
     DeviceVector,
     SignalR,
     SignalRW,
     SignalW,
     SignalX,
+    get_mock,
 )
 
 from bluesky_manifest._generics import type_arguments
@@ -1157,8 +1161,9 @@ def device_registry(
     signals: list[tuple[dict[str, Any], Any]] = []
     parents: list[tuple[Any, dict[str, dict[str, Any]]]] = []
     devices: dict[str, Any] = {}
+    baseline = frozenset(id(d) for d in _baseline_devices(namespace))
     for name, obj, aliases in sorted(tops.values(), key=lambda t: t[0]):
-        node = _node(name, obj, None, signals, parents, set())
+        node = _node(name, obj, None, signals, parents, set(), baseline)
         if aliases:
             node["aliases"] = sorted(aliases)
         devices[name] = node
@@ -1174,6 +1179,7 @@ def _node(
     signals: list[tuple[dict[str, Any], Any]],
     parents: list[tuple[Any, dict[str, dict[str, Any]]]],
     ancestors: set[int],
+    baseline: frozenset[int] = frozenset(),
 ) -> dict[str, Any]:
     # Only public device classes: protocols are listed separately, mixins such
     # as typing.Generic say nothing a client can use, and a name with a private
@@ -1195,6 +1201,10 @@ def _node(
     if summary := _summary(vars(type(obj)).get("__doc__")):
         node["description"] = summary
     node["connected"] = is_connected(obj)
+    if _is_mock(obj):
+        node["mock"] = True
+    if id(obj) in baseline:
+        node["baseline"] = True
     if access := _access(obj):
         node["access"] = access
     if parent is not None and is_signal and name in _hinted(parent):
@@ -1217,7 +1227,13 @@ def _node(
                 continue
             key = _child_key(child_path[len(path) :])
             children[key] = _node(
-                child_path, child, obj, signals, parents, ancestors | {id(obj)}
+                child_path,
+                child,
+                obj,
+                signals,
+                parents,
+                ancestors | {id(obj)},
+                baseline,
             )
             if isinstance(child, _SIGNAL_TYPES):
                 signal_children[child.name] = children[key]
@@ -1226,6 +1242,32 @@ def _node(
         if signal_children:
             parents.append((obj, signal_children))
     return node
+
+
+def _is_mock(obj: Any) -> bool:
+    """Return True if ``obj`` is an ophyd-async device connected in mock mode."""
+    if not isinstance(obj, Device):
+        return False
+    try:
+        get_mock(obj)
+    except Exception:
+        return False
+    return True
+
+
+def _baseline_devices(namespace: Mapping[str, Any]) -> list[Any]:
+    """Return the devices in the baseline of any ``SupplementalData`` in use.
+
+    That is a ``SupplementalData`` in ``namespace``, or one among the
+    preprocessors of a ``RunEngine`` there.
+    """
+    found: dict[int, SupplementalData] = {}
+    for obj in namespace.values():
+        candidates = [obj, *obj.preprocessors] if isinstance(obj, RunEngine) else [obj]
+        for candidate in candidates:
+            if isinstance(candidate, SupplementalData):
+                found[id(candidate)] = candidate
+    return [d for sd in found.values() for d in sd.baseline]
 
 
 def _satisfies(obj: Any, protocol: type) -> bool:

@@ -18,6 +18,7 @@ from tempfile import gettempdir
 
 from bluesky.plan_stubs import mv  # noqa: F401
 from bluesky.plans import scan  # noqa: F401
+from bluesky.preprocessors import SupplementalData
 from bluesky.run_engine import RunEngine
 from ophyd_async.core import (
     StaticFilenameProvider,
@@ -64,6 +65,9 @@ with init_devices():
     theta = SimMotor(instant=True)
 
 temperature = soft_signal_rw(float, 295.0, units="K", name="temperature")
+
+# Read the temperature at the start and end of every run.
+RE.preprocessors.append(SupplementalData(baseline=[temperature]))
 
 
 # Color the results when writing to a terminal; see https://no-color.org.

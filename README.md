@@ -14,7 +14,8 @@ The catalog has two documents:
   defaults, and descriptions taken from numpydoc/Google/reST docstrings.
 - **`DeviceRegistry`**: every device and signal in the namespace as a tree, with
   its device classes (by public name), the bluesky protocols it satisfies, its type arguments (e.g. what `set()` accepts),
-  hinted fields, and each signal's event-model `DataKey`.
+  hinted fields, each signal's event-model `DataKey`, and whether it is a mock
+  or in the `SupplementalData` baseline.
 
 The full format is in [docs/plan_device_schema.md](docs/plan_device_schema.md).
 It is defined by the pydantic models in

@@ -218,6 +218,16 @@
         "connected": {
           "type": "boolean"
         },
+        "mock": {
+          "default": false,
+          "description": "True for an ophyd-async device connected in mock mode.",
+          "type": "boolean"
+        },
+        "baseline": {
+          "default": false,
+          "description": "True if read in the baseline of the SupplementalData.",
+          "type": "boolean"
+        },
         "access": {
           "description": "Signals.",
           "enum": [
@@ -1168,6 +1178,16 @@
           "type": "string"
         },
         "connected": {
+          "type": "boolean"
+        },
+        "mock": {
+          "default": false,
+          "description": "True for an ophyd-async device connected in mock mode.",
+          "type": "boolean"
+        },
+        "baseline": {
+          "default": false,
+          "description": "True if read in the baseline of the SupplementalData.",
           "type": "boolean"
         },
         "access": {

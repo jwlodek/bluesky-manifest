@@ -1159,6 +1159,7 @@ devices:
     name: temperature
     description: Signal that can be both read and set.
     connected: false
+    baseline: true
     access: rw
     datakey:
       dtype: number

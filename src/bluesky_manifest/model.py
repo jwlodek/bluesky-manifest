@@ -851,6 +851,12 @@ class DeviceNode(_Model):
     name: str | None = Field(None, description="Its own name, its data key prefix.")
     description: str | None = None
     connected: bool | None = None
+    mock: bool = Field(
+        False, description="True for an ophyd-async device connected in mock mode."
+    )
+    baseline: bool = Field(
+        False, description="True if read in the baseline of the SupplementalData."
+    )
     access: Literal["r", "rw", "w", "x"] | None = Field(None, description="Signals.")
     read_format: Literal["hinted", "read", "config", "none"] | None = Field(
         None, description="How its parent reads it."
