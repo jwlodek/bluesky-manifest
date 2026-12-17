@@ -447,7 +447,7 @@ Pydantic models and `TypedDict`s can be described the same way.
 | `description`   | string                | Docstring summary.                                                                                  |
 | `connected`     | bool                  | Whether it is connected.                                                                            |
 | `mock`          | bool                  | True for an ophyd-async device (or child) connected in mock mode; left out otherwise. |
-| `baseline`      | bool                  | True if it is in the `baseline` of a `SupplementalData` (in the namespace, or a `RunEngine`'s preprocessors there); left out otherwise. |
+| `baseline`      | bool                  | True if it is in the `baseline` of the `SupplementalData` of a `RunEngine` in the namespace; left out otherwise. Only a `RunEngine` with exactly one `SupplementalData` among its preprocessors counts. |
 | `access`        | `r`, `rw`, `w`, `x`   | Signals only.                                                                                       |
 | `read_format`   | `hinted`, `read`, `config`, `none` | How its parent reads it.                                                               |
 | `hinted_fields` | list                  | Data keys of its hinted fields, in definition order.                                                |

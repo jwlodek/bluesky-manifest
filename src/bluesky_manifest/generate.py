@@ -1256,18 +1256,19 @@ def _is_mock(obj: Any) -> bool:
 
 
 def _baseline_devices(namespace: Mapping[str, Any]) -> list[Any]:
-    """Return the devices in the baseline of any ``SupplementalData`` in use.
+    """Return the baseline devices of the ``RunEngine``s in ``namespace``.
 
-    That is a ``SupplementalData`` in ``namespace``, or one among the
-    preprocessors of a ``RunEngine`` there.
+    Only a ``RunEngine`` with exactly one ``SupplementalData`` among its
+    preprocessors counts: with several, which baseline a run reads is unclear.
     """
-    found: dict[int, SupplementalData] = {}
+    found: list[Any] = []
     for obj in namespace.values():
-        candidates = [obj, *obj.preprocessors] if isinstance(obj, RunEngine) else [obj]
-        for candidate in candidates:
-            if isinstance(candidate, SupplementalData):
-                found[id(candidate)] = candidate
-    return [d for sd in found.values() for d in sd.baseline]
+        if not isinstance(obj, RunEngine):
+            continue
+        supplements = [p for p in obj.preprocessors if isinstance(p, SupplementalData)]
+        if len(supplements) == 1:
+            found += supplements[0].baseline
+    return found
 
 
 def _satisfies(obj: Any, protocol: type) -> bool:

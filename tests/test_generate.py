@@ -424,7 +424,10 @@ def test_registry_marks_mock_and_baseline_devices(RE):
     assert devices["real"]["baseline"] is True
     assert devices["mocked"]["children"]["velocity"]["baseline"] is True
     assert "baseline" not in devices["mocked"]
-    # A SupplementalData in the namespace itself counts too.
+    # Only a RunEngine's one SupplementalData counts.
     sd = SupplementalData(baseline=[mocked])
     devices = device_registry({"mocked": mocked, "sd": sd}, describe=False)["devices"]
-    assert devices["mocked"]["baseline"] is True
+    assert "baseline" not in devices["mocked"]
+    RE.preprocessors.append(sd)
+    devices = device_registry({"real": real, "RE": RE}, describe=False)["devices"]
+    assert "baseline" not in devices["real"]
