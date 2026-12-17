@@ -250,7 +250,8 @@ class Cycler:
 
 # bluesky's plans move signals as well as devices.
 _MOVER = Annotated[Movable, WithSignals()]
-_T: Any = typing.TypeVar("_T")  # used as a value, in Cycler
+T = typing.TypeVar("T")
+_T: Any = T  # a TypeVar used as a value, in Cycler
 _FLOAT_RANGE = Cycler(_MOVER, float, float)
 _POSITIONS = Cycler(_MOVER, list[float])
 _GRID = Cycler(_MOVER, float, float, int)
@@ -300,11 +301,9 @@ def hint_mismatch(hint: Any, expr: TypeExpr | Mapping[str, Any]) -> str | None:
 
 def _subtype_mismatch(source: dict[str, Any], target: dict[str, Any]) -> str | None:
     """Return why values of type ``source`` may not fit ``target``, or None."""
-    # A device's type argument isn't known here; use the TypeVar's bound.
-    if source.get("kind") == "type_argument":
-        source = source.get("fallback") or {"kind": "any"}
-    if target.get("kind") == "type_argument":
-        target = target.get("fallback") or {"kind": "any"}
+    # A type variable's type is only known when a plan is called.
+    if "type_variable" in (source.get("kind"), target.get("kind")):
+        return None
     s, t = source.get("kind"), target.get("kind")
     if t == "any":
         return None
@@ -506,47 +505,66 @@ def _class_satisfies(cls: type, protocol: type) -> bool:
         return bool(members) and all(hasattr(cls, m) for m in members)
 
 
-# TypeVars bound by a device parameter or cycler item, while describing a plan:
-# TypeVar -> the ``type_argument`` reference to use for it.
-_TYPEVAR_REFS: contextvars.ContextVar[Mapping[Any, dict[str, Any]]] = (
-    contextvars.ContextVar("typevar_refs", default=types.MappingProxyType({}))
+class _TypeVariables:
+    """The TypeVars met while describing one plan, and where."""
+
+    def __init__(self):
+        self.names: dict[Any, str] = {}
+        self.outside_cyclers: set[Any] = set()
+
+    def use(self, typevar: typing.TypeVar, in_cycler: bool) -> str:
+        if typevar not in self.names:
+            name, n = typevar.__name__, 1
+            while name in self.names.values():
+                n += 1
+                name = f"{typevar.__name__}_{n}"
+            self.names[typevar] = name
+        if not in_cycler:
+            self.outside_cyclers.add(typevar)
+        return self.names[typevar]
+
+    def declarations(self) -> dict[str, dict[str, Any]]:
+        """Return the plan's ``type_variables``."""
+        declared: dict[str, dict[str, Any]] = {}
+        for typevar, name in self.names.items():
+            entry: dict[str, Any] = {}
+            if typevar.__constraints__:
+                entry["options"] = [type_expr(c) for c in typevar.__constraints__]
+            elif typevar.__bound__ is not None:
+                entry["bound"] = type_expr(typevar.__bound__)
+            if typevar not in self.outside_cyclers:
+                # Only in cycler items: each group has its own, as mv's T.
+                entry["per_group"] = True
+            declared[name] = entry
+        return declared
+
+
+_TYPE_VARIABLES: contextvars.ContextVar[_TypeVariables | None] = contextvars.ContextVar(
+    "type_variables", default=None
+)
+_IN_CYCLER: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "in_cycler", default=False
 )
 
 
 def _typevar(hint: typing.TypeVar) -> dict[str, Any]:
-    """Return a reference to what binds TypeVar ``hint``, else its fallback type."""
-    fallback = None
-    if hint.__bound__ is not None:
-        fallback = type_expr(hint.__bound__)
-    elif hint.__constraints__:
-        fallback = type_expr(typing.Union[hint.__constraints__])  # noqa: UP007
-    ref = _TYPEVAR_REFS.get().get(hint)
-    if ref is None:
-        return fallback or _any(hint)
-    return {**ref, "fallback": fallback} if fallback else dict(ref)
+    """Return the use of TypeVar ``hint``, declared in the plan being described."""
+    variables = _TYPE_VARIABLES.get()
+    if variables is None:
+        return {"kind": "type_variable", "name": hint.__name__}
+    return {"kind": "type_variable", "name": variables.use(hint, _IN_CYCLER.get())}
 
 
-def _binders(hint: Any) -> list[tuple[Any, str, int]]:
-    """Return ``(TypeVar, generic, index)`` for each TypeVar device ``hint`` binds.
-
-    That is a device generic with TypeVar arguments, e.g. ``Movable[T]``, maybe
-    ``Annotated`` or ``| None``.
-    """
-    while typing.get_origin(hint) is typing.Annotated:
-        hint = typing.get_args(hint)[0]
-    if typing.get_origin(hint) in (typing.Union, types.UnionType):
-        options = [o for o in typing.get_args(hint) if o is not type(None)]
-        if len(options) != 1:
-            return []
-        return _binders(options[0])
-    origin = typing.get_origin(hint)
-    if not is_device_type(origin) or not is_public(name := qualified_name(origin)):
-        return []
-    return [
-        (arg, name, i)
-        for i, arg in enumerate(typing.get_args(hint))
-        if isinstance(arg, typing.TypeVar)
-    ]
+def _device_generic(
+    origin: Any, args: tuple[Any, ...], records: set[type]
+) -> dict[str, Any]:
+    """Return the device type of a generic device hint, e.g. ``Movable[T]``."""
+    expr = _device_type(origin)
+    name = qualified_name(origin)
+    arguments = [_type_expr(a, records) for a in args]
+    if is_public(name) and any(a["kind"] != "any" for a in arguments):
+        expr["arguments"] = {name: arguments}
+    return expr
 
 
 def _type_expr(hint: Any, records: set[type]) -> dict[str, Any]:
@@ -583,8 +601,8 @@ def _type_expr(hint: Any, records: set[type]) -> dict[str, Any]:
             return {"kind": "mapping", "values": _type_expr(args[1], records)}
         return _any(hint)
     if origin is not None and is_device_type(origin):
-        # Generic protocols, e.g. Movable[float].
-        hint = origin
+        # Generic devices and protocols, e.g. Movable[float] or Movable[T].
+        return _device_generic(origin, args, records)
     if hint is bool:
         return {"kind": "boolean"}
     if hint is int:
@@ -755,29 +773,16 @@ def _cycler(hint_expr: dict[str, Any], cycler: Cycler) -> dict[str, Any]:
     TypeError
         If an item doesn't fit the parameter's own hint.
     """
-    for item in cycler.items:
-        if isinstance(item, typing.TypeVar):
-            continue  # resolved from a device when a plan is called
-        if (reason := hint_mismatch(item, hint_expr)) is not None:
-            raise TypeError(f"Cycler item {item!r} doesn't fit the hint: {reason}")
-    # A TypeVar bound by one item, e.g. Movable[T], refers to it in the others.
-    refs = dict(_TYPEVAR_REFS.get())
-    for position, item in enumerate(cycler.items):
-        for typevar, generic, index in _binders(item):
-            refs.setdefault(
-                typevar,
-                {
-                    "kind": "type_argument",
-                    "generic": generic,
-                    "index": index,
-                    "item": position,
-                },
-            )
-    token = _TYPEVAR_REFS.set(refs)
+    token = _IN_CYCLER.set(True)
     try:
+        for item in cycler.items:
+            if isinstance(item, typing.TypeVar):
+                continue  # solved when a plan is called
+            if (reason := hint_mismatch(item, hint_expr)) is not None:
+                raise TypeError(f"Cycler item {item!r} doesn't fit the hint: {reason}")
         items = [type_expr(i) for i in cycler.items]
     finally:
-        _TYPEVAR_REFS.reset(token)
+        _IN_CYCLER.reset(token)
     expr: dict[str, Any] = {
         "kind": "cycler",
         "items": items,
@@ -879,8 +884,8 @@ def _field_default(f: dataclasses.Field) -> Any:
 def _gui_buildable(expr: dict[str, Any]) -> bool:
     """Return True if a form could build a value of type ``expr``."""
     kind = expr["kind"]
-    if kind == "type_argument":
-        return True  # a form takes it from the chosen device
+    if kind == "type_variable":
+        return True  # a form takes it from a device, or offers its options
     if kind == "any":
         return False
     if kind == "optional":
@@ -996,29 +1001,17 @@ def describe_plan(
     hints = _type_hints(base)
     known = KNOWN_CYCLERS.get(qualified_name(base) or "")
     descriptions = _docstring_descriptions(base, "param")
-    # A TypeVar bound by a device parameter, e.g. ``motor: Movable[T]``, refers
-    # to that device in the other parameters' types.
-    refs: dict[Any, dict[str, Any]] = {}
-    for p in inspect.signature(function).parameters.values():
-        if p.name in bound or p.kind is p.VAR_POSITIONAL:
-            continue
-        for typevar, generic, index in _binders(hints.get(p.name, p.annotation)):
-            refs.setdefault(
-                typevar,
-                {
-                    "kind": "type_argument",
-                    "generic": generic,
-                    "index": index,
-                    "parameter": p.name,
-                },
-            )
-    token = _TYPEVAR_REFS.set(refs)
+    variables = _TypeVariables()
+    token = _TYPE_VARIABLES.set(variables)
     try:
-        return _describe_plan(
+        plan = _describe_plan(
             name, function, device_paths, base, bound, hints, known, descriptions
         )
+        if variables.names:
+            plan["type_variables"] = variables.declarations()
     finally:
-        _TYPEVAR_REFS.reset(token)
+        _TYPE_VARIABLES.reset(token)
+    return plan
 
 
 def _describe_plan(

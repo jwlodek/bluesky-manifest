@@ -53,6 +53,7 @@ There are four documents, distinguished by their top-level keys:
 | `description`   | string           | Docstring summary.                                                                |
 | `parameters`    | list             | In signature order; see below.                                                    |
 | `gui_supported` | bool             | False if a required parameter cannot be entered in a form (e.g. type `any`).      |
+| `type_variables` | object          | Name to type variable; see [Type variables](#type-variables).                     |
 | `ui`            | [UI hints](#ui-hints) | Optional presentation hints.                                                 |
 
 Each parameter has:
@@ -81,7 +82,7 @@ Every type is an object with a `kind`:
 | `string`   | `min_length`, `max_length`, `pattern`                                                            | `str`                                |
 | `literal`  | `values`                                                                                         | `Literal["a", "b"]`                  |
 | `enum`     | `name`, `choices` (each a `value`, plus optional `label` and `description`)                      | an `Enum` subclass                   |
-| `device`   | `protocols` (all required), `classes` (any one of), `signals`, `exclude_*`/`include_*`, `only_devices` | a device class or protocol           |
+| `device`   | `protocols` (all required), `classes` (any one of), `signals`, `exclude_*`/`include_*`, `only_devices`, `arguments` | a device class or protocol           |
 | `plan`     | `names`                                                                                          | a plan passed as an argument         |
 | `sequence` | `items`, `min_items`, `max_items`, `unique`                                                      | `list[T]`, `Sequence[T]`             |
 | `tuple`    | `items` (one type per position)                                                                  | `tuple[A, B]`                        |
@@ -90,7 +91,7 @@ Every type is an object with a `kind`:
 | `optional` | `of`                                                                                             | `T \| None`                          |
 | `record`   | `name`, `description`, `fields`, `inline`                                                        | a dataclass; see [Records](#records) |
 | `cycler`   | `items` (one type per position in a group), `min_groups`, `max_groups`                           | `*args` in repeating groups; see [Cyclers](#cyclers) |
-| `type_argument` | `generic`, `index`, `parameter` or `item`, `fallback`                                       | a TypeVar bound by a device; see [Type arguments](#type-arguments) |
+| `type_variable` | `name`                                                                                    | a TypeVar; see [Type variables](#type-variables) |
 | `any`      | `python` (the annotation, for display)                                                           | anything else                        |
 
 ### Which devices satisfy a `device` type
@@ -168,39 +169,58 @@ stop, num), and `list_scan`, `rel_list_scan`, `list_grid_scan` and
 signals too. Grid scans are described in their current form, with snaking set
 by the `snake_axes` keyword; the older form, with a snake bool after every
 motor but the first, isn't one repeating group, so `validate_call` rejects it.
-`mv`'s cycler is `Cycler(Movable[T], T)`: each value is whatever its device's
-`set()` takes (see [Type arguments](#type-arguments)).
+`mv`'s cycler is `Cycler(Movable[T], T)`: each value is whatever its group's
+device's `set()` takes (see [Type variables](#type-variables)).
 
-### Type arguments
+### Type variables
 
-A TypeVar ties a value's type to a device's: in
+A TypeVar shares a type between parameters. A plan declares its type
+variables in `type_variables`, and each use names one:
 
 ```python
 def set_value[T](dev: Movable[T], value: T): ...
-Cycler(Movable[T], T)
+def copy[T](src: Readable[T], dst: Movable[T]): ...
+def same[T: (int, float, Mode)](x: T, y: T, z: list[T]): ...
 ```
 
-`value` is whatever the device passed as `dev` (or the device in the same
-cycler group) accepts. The TypeVar becomes a reference to that device's type
-argument:
+gives, for `set_value`,
 
 ```yaml
-{kind: type_argument, generic: bluesky.protocols.Movable, index: 0,
- parameter: dev, fallback: {kind: number}}
+type_variables:
+  T: {}
+parameters:
+- {name: dev, type: {kind: device, protocols: [Movable],
+                     arguments: {bluesky.protocols.Movable: [{kind: type_variable, name: T}]}}}
+- {name: value, type: {kind: type_variable, name: T}}
 ```
 
-`parameter` names a device parameter, or `item` a position in the same cycler
-group. The binding hint is a device generic with TypeVar arguments (any
-generic device class or protocol, maybe `Annotated` or `| None`), and
-references work inside other types too (`list[T]`). `fallback` is the TypeVar's
-bound, or the union of its constraints; a TypeVar no device binds is just its
-fallback (or `any`). Both `TypeVar(...)` and `def f[T](...)` work.
+A declaration has the TypeVar's constraints as `options` or its `bound`, and
+`per_group: true` if it is only used in a cycler's items: then each group has
+its own, as in `mv`'s `Cycler(Movable[T], T)`. Uses can be anywhere in a type
+(`list[T]`, record fields, cycler items). A device type's `arguments` gives its
+generic's type arguments: a type variable, or a fixed type
+(`Movable[float]` takes only devices whose `Movable` argument is a `number`).
+Both `TypeVar(...)` and `def f[T](...)` work.
 
-A client resolves a reference from the chosen device's node:
-`type_arguments[generic][index]`, else the fallback, else anything goes. A form
-rebuilds the editor when the device changes. `validate_call` and `call_model`
-do the same with a registry; without one, or in `call_schema`, the fallback
-is used.
+In a call, each variable is bound:
+
+1. by the devices that use it, from their nodes' `type_arguments`. They must
+   agree (`copy`'s `src` and `dst` take the same type), and fit the declaration
+   (a `numeric[T: (int, float)](dev: Movable[T], ...)` takes no enum devices);
+2. otherwise, if it has `options`, by the first option that all its values fit
+   (`same(1, 2.5, [3])` is all `number`s; `same(1, 2.5, ["A"])` is an error);
+3. otherwise not at all: its uses take its bound, or anything.
+
+Then each use is checked against its variable's type. Types match by kind and
+structure, and an `integer` fits a `number`. A device whose type argument
+isn't known (see below) doesn't bind, and isn't ruled out. Uses in a union's
+options don't bind, as which option a value is for isn't known.
+
+`validate_call` and `call_model` do this; `registry.find(type, variables,
+bindings)` lists the devices that fit given the variables bound so far, so a
+form can narrow `dst` once `src` is chosen, and a variable bound by a device
+sets its uses' editors. `call_schema` can't express bindings: a use is its
+options, its bound, or anything.
 
 The registry gives each node's `type_arguments`, for each public generic it
 is, found from its type only:
@@ -337,7 +357,7 @@ check a `PlanCall` with an off-the-shelf validator:
 | `union`, `optional`                 | `anyOf` (with `null` for `optional`); in Python, only the option the value is meant for is checked, so errors are about that option |
 | `record`                            | `object` with `$record` fixed to the record's name and a property per field |
 | `cycler`                            | items of `args` after the positional parameters, each fitting some item of a group |
-| `type_argument`                     | the fallback's schema, or `{}`                                      |
+| `type_variable`                     | its options (`anyOf`), its bound's schema, or `{}`                  |
 | `any`                               | `{}`                                                                |
 
 `call_schema(plan, registry)` rearranges the model's schema into the schema of
@@ -429,7 +449,7 @@ Pydantic models and `TypedDict`s can be described the same way.
 | `access`        | `r`, `rw`, `w`, `x`   | Signals only.                                                                                       |
 | `read_format`   | `hinted`, `read`, `config`, `none` | How its parent reads it.                                                               |
 | `hinted_fields` | list                  | Data keys of its hinted fields, in definition order.                                                |
-| `type_arguments` | object                | Generic (qualified name) to its type arguments, for the generics it is, e.g. `bluesky.protocols.Movable: [{kind: number}]` for what `set()` accepts. See [Type arguments](#type-arguments). |
+| `type_arguments` | object                | Generic (qualified name) to its type arguments, for the generics it is, e.g. `bluesky.protocols.Movable: [{kind: number}]` for what `set()` accepts. See [Type variables](#type-variables). |
 | `datakey`       | `DataKey`             | Its own data key from `describe()`: dtype, shape, units, precision, limits, choices. event-model's `DataKey`, with any extra keys kept. |
 | `index`         | `int` or `str`        | On `DeviceVector` and `DeviceMap` nodes: children are addressed as `[1]` or `['x']`.                |
 | `children`      | object                | Child name (or index, as a string) to node.                                                         |

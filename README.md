@@ -119,11 +119,13 @@ described with `Cycler`: `*args: Annotated[Movable | float, Cycler(Movable,
 float, float)]`. bluesky's own `scan`, `mv`, `list_scan` and friends get theirs
 automatically.
 
-A TypeVar ties a value to a device: in `def set_value[T](dev: Movable[T],
+TypeVars share a type between parameters. In `def set_value[T](dev: Movable[T],
 value: T)`, or `Cycler(Movable[T], T)` (as bluesky's `mv` gets), `value` is
-checked against whatever the chosen device's `set()` takes. The registry
-records each device's type arguments (`type_arguments`), found from its class's
-generic bases and its methods' signatures. `Annotated[Crop, Inline()]` asks forms to show a small
+checked against whatever the chosen device's `set()` takes; in
+`def copy[T](src: Readable[T], dst: Movable[T])` the two devices must agree;
+and with `def same[T: (int, float)](x: T, y: T)`, `x` and `y` must be the same
+one. The registry records each device's type arguments (`type_arguments`),
+found from its class's generic bases and its methods' signatures. `Annotated[Crop, Inline()]` asks forms to show a small
 dataclass's fields on one line.
 
 Two checks help clients working with Python values: `type_mismatch(expr, value)`

@@ -245,11 +245,13 @@ plans:
         - kind: device
           protocols:
           - Movable
+          arguments:
+            bluesky.protocols.Movable:
+            - kind: type_variable
+              name: T
           signals: true
-        - kind: type_argument
-          generic: bluesky.protocols.Movable
-          index: 0
-          item: 0
+        - kind: type_variable
+          name: T
         min_groups: 1
       required: true
       description: device1, value1, device2, value2, ...
@@ -279,6 +281,9 @@ plans:
         python: Any
       required: false
       description: passed to obj.set()
+    type_variables:
+      T:
+        per_group: true
   scan:
     name: scan
     module: bluesky.plans

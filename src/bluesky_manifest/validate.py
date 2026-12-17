@@ -44,7 +44,6 @@ from bluesky_manifest.model import (
     AnyType,
     BooleanType,
     CyclerType,
-    DeviceNode,
     DeviceRegistry,
     DeviceType,
     EnumType,
@@ -61,11 +60,15 @@ from bluesky_manifest.model import (
     SequenceType,
     StringType,
     TupleType,
-    TypeArgumentType,
     TypeExpr,
+    TypeVariable,
+    TypeVariableType,
     UnionType,
     Value,
     as_type,
+    same_type,
+    type_mismatch,
+    variable_admits,
     walk_types,
 )
 from bluesky_manifest.schema import DIALECT, tidy
@@ -92,38 +95,31 @@ class _Types:
     def __init__(
         self,
         registry: DeviceRegistry | None,
+        variables: Mapping[str, TypeVariable] | None = None,
+        bindings: Mapping[Any, TypeExpr] | None = None,
         arguments: Mapping[str, Any] | None = None,
     ):
         self.registry = registry
-        # A call's arguments by name, to resolve ``type_argument`` references
-        # from the devices chosen. Without them, a reference is its fallback.
+        # The plan's type variables, and what a call's devices and values bind
+        # them to (see _solve); a ``per_group`` variable is bound per group.
+        self.variables = variables or {}
+        self.bindings = bindings or {}
         self.arguments = arguments
-        self.group: list[Any] | None = None
+        self.group_index: int | None = None
         self.parameter: str | None = None
         self.models: dict[str, type[BaseModel]] = {}
         self.names: set[str] = set()
 
-    def _node(self, value: Any) -> DeviceNode | None:
-        """Return the registry node a device value names, if it names one."""
-        if self.registry is None or not isinstance(value, Mapping):
-            return None
-        path = value.get("$device")
-        try:
-            return self.registry.node(path) if isinstance(path, str) else None
-        except KeyError:
-            return None
-
-    def _type_argument(self, expr: TypeArgumentType) -> Any:
-        resolved = None
-        if self.arguments is not None and expr.parameter is not None:
-            node = self._node(self.arguments.get(expr.parameter))
-            resolved = node and node.type_argument(expr.generic, expr.index)
-        elif self.group is not None and expr.item is not None:
-            device = self.group[expr.item] if expr.item < len(self.group) else None
-            node = self._node(device)
-            resolved = node and node.type_argument(expr.generic, expr.index)
-        expr_type = resolved or expr.fallback
-        return self(expr_type) if expr_type is not None else JsonValue
+    def _type_variable(self, expr: TypeVariableType) -> Any:
+        declared = self.variables.get(expr.name)
+        key = _key(expr.name, declared, self.group_index)
+        if (bound := self.bindings.get(key)) is not None:
+            return self(bound)
+        if declared is not None and declared.options:
+            return self(UnionType(kind="union", options=declared.options))
+        if declared is not None and declared.bound is not None:
+            return self(declared.bound)
+        return JsonValue
 
     def __call__(self, expr: TypeExpr) -> Any:  # noqa: C901 - one case per kind
         if isinstance(expr, NumberType):
@@ -179,8 +175,8 @@ class _Types:
             return self._record(expr)
         if isinstance(expr, CyclerType):
             return self._cycler(expr)
-        if isinstance(expr, TypeArgumentType):
-            return self._type_argument(expr)
+        if isinstance(expr, TypeVariableType):
+            return self._type_variable(expr)
         assert isinstance(expr, AnyType)
         return JsonValue
 
@@ -188,22 +184,23 @@ class _Types:
         # One tuple per group; validate_call groups a call's flat *args.
         groups = Field(min_length=expr.min_groups, max_length=expr.max_groups)
         refers = any(
-            isinstance(t, TypeArgumentType) and t.item is not None
+            isinstance(t, TypeVariableType)
+            and getattr(self.variables.get(t.name), "per_group", False)
             for item in expr.items
             for t, _ in walk_types(item)
         )
         given = self._given_groups()
-        if not refers or given is None:
+        if not refers or given is None or not self.bindings:
             group = tuple[tuple(self(i) for i in expr.items)]  # type: ignore[misc]
             return Annotated[list[Annotated[group, Strict(False)]], groups]
-        # Items refer to a device in their group, so each group has its types.
+        # Each group has its own type variables, so its own types.
         resolved = []
-        for values in given:
-            self.group = values
+        for index in range(len(given)):
+            self.group_index = index
             try:
                 resolved.append(tuple[tuple(self(i) for i in expr.items)])  # type: ignore[misc]
             finally:
-                self.group = None
+                self.group_index = None
         whole = tuple[tuple(Annotated[g, Strict(False)] for g in resolved)]  # type: ignore[misc]
         return Annotated[whole, Strict(False)]
 
@@ -227,7 +224,7 @@ class _Types:
         doc: str | None = None,
     ) -> type[BaseModel]:
         """Return a model of ``expr``, made once per distinct expression."""
-        key = expr.model_dump_json() + json.dumps(self.group, default=str)
+        key = expr.model_dump_json() + json.dumps(self.group_index)
         if key not in self.models:
             unique, n = name, 1
             while unique in self.names:
@@ -249,7 +246,7 @@ class _Types:
         if self.registry is None and expr.only_devices:
             path = Literal[tuple(expr.only_devices)]  # type: ignore[valid-type]
         elif self.registry is not None:
-            paths = self.registry.find(expr)
+            paths = self.registry.find(expr, self.variables)
             if paths:
                 path = Literal[tuple(paths)]  # type: ignore[valid-type]
             else:
@@ -456,37 +453,36 @@ def call_model(
         If given, device arguments must be devices that satisfy the parameter.
     """
     model = _call_model(plan, registry)
-    if registry is None or not _has_references(plan):
+    if not plan.type_variables:
         return model
 
-    def check_references(data: Any) -> Any:
-        # Validate with each reference resolved from the devices chosen.
+    def solve_type_variables(data: Any) -> Any:
+        # Bind the type variables from the devices and values given, then
+        # validate with them.
         if isinstance(data, Mapping):
-            _call_model(plan, registry, data).model_validate(data)
+            bindings, errors = _solve(plan, data, registry)
+            if errors:
+                raise PydanticCustomError(
+                    "type_variable", "{errors}", {"errors": "; ".join(errors)}
+                )
+            _call_model(plan, registry, bindings, data).model_validate(data)
         return data
 
     validators: dict[str, Any] = {
-        "check_references": model_validator(mode="before")(check_references)
+        "solve_type_variables": model_validator(mode="before")(solve_type_variables)
     }
     return create_model(
         plan.name, __base__=model, __doc__=plan.description, __validators__=validators
     )
 
 
-def _has_references(plan: PlanDescription) -> bool:
-    return any(
-        isinstance(t, TypeArgumentType)
-        for p in plan.parameters
-        for t, _ in walk_types(p.type)
-    )
-
-
 def _call_model(
     plan: PlanDescription,
     registry: DeviceRegistry | None,
+    bindings: Mapping[Any, TypeExpr] | None = None,
     arguments: Mapping[str, Any] | None = None,
 ) -> type[BaseModel]:
-    types = _Types(registry, arguments)
+    types = _Types(registry, plan.type_variables, bindings, arguments)
     fields: dict[str, Any] = {}
     for p in plan.parameters:
         types.parameter = p.name
@@ -648,6 +644,134 @@ def validate_call(
         messages = [_message(e, var_kwargs, cyclers) for e in error.errors()]
         return list(dict.fromkeys(messages))
     return []
+
+
+# -- Type variables ---------------------------------------------------------------
+
+
+def _key(name: str, declared: TypeVariable | None, group: int | None) -> Any:
+    """Return the binding key of a use of ``name``: per group if declared so."""
+    return (name, group) if declared is not None and declared.per_group else name
+
+
+class _Uses:
+    """The devices and values a call gives each type variable."""
+
+    def __init__(self, plan: PlanDescription, registry: DeviceRegistry | None):
+        self.variables = plan.type_variables
+        self.registry = registry
+        # key -> [(type argument, device path, parameter)]
+        self.devices: dict[Any, list[tuple[TypeExpr, str, str]]] = {}
+        # key -> [(value, parameter)]
+        self.values: dict[Any, list[tuple[Any, str]]] = {}
+
+    def visit(self, expr: TypeExpr, value: Any, parameter: str, group: int | None):
+        """Record the uses in ``expr`` with their part of ``value``."""
+        if isinstance(expr, TypeVariableType):
+            key = _key(expr.name, self.variables.get(expr.name), group)
+            self.values.setdefault(key, []).append((value, parameter))
+        elif isinstance(expr, DeviceType):
+            self._device(expr, value, parameter, group)
+        elif isinstance(expr, OptionalType):
+            if value is not None:
+                self.visit(expr.of, value, parameter, group)
+        elif isinstance(expr, SequenceType) and isinstance(value, list):
+            for item in value:
+                self.visit(expr.items, item, parameter, group)
+        elif isinstance(expr, TupleType) and isinstance(value, list):
+            for item_expr, item in zip(expr.items, value, strict=False):
+                self.visit(item_expr, item, parameter, group)
+        elif isinstance(expr, MappingType) and isinstance(value, Mapping):
+            for item in value.values():
+                self.visit(expr.values, item, parameter, group)
+        elif isinstance(expr, RecordType) and isinstance(value, Mapping):
+            for f in expr.fields:
+                if f.name in value:
+                    self.visit(f.type, value[f.name], parameter, group)
+        elif isinstance(expr, CyclerType) and isinstance(value, list):
+            for index, values in enumerate(value):
+                if isinstance(values, list | tuple):
+                    for item_expr, item in zip(expr.items, values, strict=False):
+                        self.visit(item_expr, item, parameter, index)
+        # Which option of a union a value is for isn't known: it binds nothing.
+
+    def _device(self, expr: DeviceType, value: Any, parameter: str, group: int | None):
+        path = value.get("$device") if isinstance(value, Mapping) else None
+        if self.registry is None or not isinstance(path, str):
+            return
+        try:
+            node = self.registry.node(path)
+        except KeyError:
+            return
+        for generic, arguments in expr.arguments.items():
+            for index, argument in enumerate(arguments):
+                mine = node.type_argument(generic, index)
+                if isinstance(argument, TypeVariableType) and mine is not None:
+                    declared = self.variables.get(argument.name)
+                    key = _key(argument.name, declared, group)
+                    self.devices.setdefault(key, []).append((mine, path, parameter))
+
+
+def _solve(
+    plan: PlanDescription,
+    arguments: Mapping[str, Any],
+    registry: DeviceRegistry | None,
+) -> tuple[dict[Any, TypeExpr], list[str]]:
+    """Bind the plan's type variables for a call's ``arguments``, by name.
+
+    A variable is bound by the type arguments of the devices that use it, which
+    must agree and fit its declaration. Otherwise, if it has ``options``, by the
+    first option all its values fit. Returns the bindings and what's wrong.
+    """
+    uses = _Uses(plan, registry)
+    for p in plan.parameters:
+        if p.name in arguments:
+            uses.visit(p.type, arguments[p.name], p.name, None)
+    bindings: dict[Any, TypeExpr] = {}
+    errors: list[str] = []
+    for key in dict.fromkeys([*uses.devices, *uses.values]):
+        name = key[0] if isinstance(key, tuple) else key
+        declared = plan.type_variables.get(name)
+        if found := uses.devices.get(key):
+            (bound, first, parameter), *others = found
+            for other, path, other_parameter in others:
+                if not same_type(other, bound):
+                    errors.append(
+                        f"{other_parameter}: {path!r} takes {_kind(other)}, but "
+                        f"{first!r} ({parameter}) takes {_kind(bound)}"
+                    )
+            if declared is not None and not variable_admits(declared, bound):
+                errors.append(
+                    f"{parameter}: {first!r} takes {_kind(bound)}, not allowed here"
+                )
+            bindings[key] = bound
+        elif declared is not None and declared.options and key in uses.values:
+            values = uses.values[key]
+            option = next(
+                (
+                    o
+                    for o in declared.options
+                    if all(type_mismatch(o, v) is None for v, _ in values)
+                ),
+                None,
+            )
+            if option is not None:
+                bindings[key] = option
+                continue
+            names = ", ".join(dict.fromkeys(p for _, p in values))
+            given = ", ".join(_short_repr(v, 20) for v, _ in values)
+            kinds = [_kind(o) for o in declared.options]
+            choices = f"{', '.join(kinds[:-1])} or {kinds[-1]}"
+            errors.append(
+                f"{names}: must all be the same one of {choices} (got {given})"
+            )
+    return bindings, errors
+
+
+def _kind(expr: TypeExpr) -> str:
+    if isinstance(expr, EnumType | RecordType):
+        return expr.name.rsplit(".", 1)[-1]
+    return expr.kind
 
 
 # -- Calls and messages ---------------------------------------------------------
