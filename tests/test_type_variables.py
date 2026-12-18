@@ -4,7 +4,12 @@ from typing import Annotated, TypeVar
 import bluesky.plan_stubs as bps
 import pytest
 from bluesky.protocols import Location, Movable, Readable
-from ophyd_async.core import AsyncStatus
+from ophyd_async.core import (
+    AsyncStatus,
+    StrictEnum,
+    soft_signal_r_and_setter,
+    soft_signal_rw,
+)
 from pydantic import ValidationError
 
 from bluesky_manifest import (
@@ -39,6 +44,22 @@ def test_protocol_arguments_come_from_method_signatures():
     found = {g.__name__: args for g, args in type_arguments(Dial()).items()}
     assert found["Movable"] == (str,)
     assert found["Locatable"] == (str,)
+
+
+class Gain(StrictEnum):
+    LOW = "Low"
+    HIGH = "High"
+
+
+def test_signal_arguments_come_from_its_datatype():
+    found = {
+        g.__name__: args for g, args in type_arguments(soft_signal_rw(Gain)).items()
+    }
+    for name in ("Movable", "Locatable", "Readable", "Subscribable"):
+        assert found[name] == (Gain,)
+    read_only = type_arguments(soft_signal_r_and_setter(int)[0])
+    assert read_only[Readable] == (int,)
+    assert Movable not in read_only
 
 
 def set_value[T](dev: Movable[T], value: T, others: list[T] | None = None):

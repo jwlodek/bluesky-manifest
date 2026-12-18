@@ -231,8 +231,11 @@ is, found from its type only:
   the signatures of the object's methods matched against the protocol's:
   `def set(self, value: str)` makes it a `Movable[str]`.
 
-An argument still a TypeVar after both, e.g. a soft signal's (its type is set
-when it's made, not by its class), is left out.
+An ophyd-async signal's type is set when it's made, not by its class, so its
+`datatype` gives the argument of `Signal` and its generic bases, and of each of
+`Readable`, `Movable`, `Locatable` and `Subscribable` it satisfies: a
+`soft_signal_rw(Gain)` is a `Movable[Gain]`, an `enum` with `Gain`'s name and
+choices. An argument still a TypeVar after these is left out.
 
 The candidates are every top-level device and every descendant, addressed by
 [path](#device-paths). The same check validates user input, so the dropdown

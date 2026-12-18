@@ -246,8 +246,9 @@ def test_device_registry_describes_the_tree(namespace):
     assert {"Movable", "Readable", "Locatable", "Stoppable"} <= set(motor["protocols"])
     # From StandardMovable[float], through Locatable to Movable.
     assert motor["type_arguments"]["bluesky.protocols.Movable"] == [{"kind": "number"}]
-    # A soft signal's type is set when it's made, so it isn't known.
-    assert "type_arguments" not in devices["temperature"]
+    # A soft signal's type is set when it's made, so it comes from its datatype.
+    temperature = devices["temperature"]["type_arguments"]
+    assert temperature["bluesky.protocols.Movable"] == [{"kind": "number"}]
     readback = motor["children"]["user_readback"]
     assert readback["signal"] is True
     assert readback["access"] == "r"
