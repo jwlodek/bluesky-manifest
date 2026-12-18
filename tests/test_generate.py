@@ -6,14 +6,17 @@ import re
 import sys
 import types
 from collections.abc import Sequence
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import bluesky.plan_stubs as bps
+import numpy as np
+import ophyd
 import pytest
 import yaml
 from annotated_types import Ge, Gt, MaxLen, MinLen, doc
 from bluesky.protocols import Movable, Readable
 from ophyd_async.core import (
+    Array1D,
     Device,
     DeviceVector,
     StandardReadable,
@@ -27,6 +30,7 @@ from bluesky_manifest import (
     Doc,
     Excluding,
     Units,
+    datakey_type,
     device_registry,
     hint_mismatch,
     plan_catalog,
@@ -319,6 +323,24 @@ def test_values_tag_devices_and_records(namespace):
             Annotated[str, re.compile(r"^[A-Z]{2}\d+$")],
             {"kind": "string", "pattern": r"^[A-Z]{2}\d+$"},
         ),
+        (
+            Array1D[np.float64],
+            {"kind": "array", "items": {"kind": "number"}, "dimensions": 1},
+        ),
+        (
+            np.ndarray[tuple[Literal[3], int], np.dtype[np.uint8]],
+            {
+                "kind": "array",
+                "items": {"kind": "integer", "minimum": 0},
+                "dimensions": 2,
+                "shape": [3, None],
+            },
+        ),
+        # The number of dimensions isn't known.
+        (
+            np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+            {"kind": "any", "python": "ndarray"},
+        ),
     ],
 )
 def test_type_expressions(hint, expected):
@@ -333,6 +355,12 @@ def test_write_catalog_writes_both_documents(namespace, tmp_path):
     _assert_valid(registry)
     assert "scan" in catalog["plans"]
     assert "motor" in registry["devices"]
+
+
+class _Image:
+    def __class_getitem__(cls, args):
+        rows, columns, scalar = args
+        return np.ndarray[tuple[rows, columns], np.dtype[scalar]]
 
 
 @dataclasses.dataclass
@@ -351,6 +379,7 @@ class _Spot:
         (SimMotor, Movable | list[Movable]),
         (_Spot | None, _Spot | None),
         (Any, Readable),
+        (_Image[Literal[4], int, np.int32], _Image[int, int, np.float64]),
     ],
 )
 def test_hints_whose_values_all_fit_a_type(hint, target):
@@ -367,6 +396,9 @@ def test_hints_whose_values_all_fit_a_type(hint, target):
         (SimMotor, Slits, "SimMotor is not one of"),
         (SimPointDetector, Movable, "SimPointDetector is not Movable"),
         (str, _Spot, "is not"),
+        (Array1D[np.float64], _Image[int, int, np.float64], "1 dimensions, not 2"),
+        (_Image[int, int, np.int32], _Image[Literal[4], int, np.int32], "dimension 0"),
+        (_Image[int, int, np.float64], _Image[int, int, np.int32], "an element"),
     ],
 )
 def test_hints_whose_values_may_not_fit_a_type(hint, target, reason):
@@ -432,3 +464,57 @@ def test_registry_marks_mock_and_baseline_devices(RE):
     RE.preprocessors.append(sd)
     devices = device_registry({"real": real, "RE": RE}, describe=False)["devices"]
     assert "baseline" not in devices["real"]
+
+
+@pytest.mark.parametrize(
+    ("datakey", "expected"),
+    [
+        ({"dtype": "number", "shape": []}, {"kind": "number"}),
+        (
+            {"dtype": "integer", "shape": [], "dtype_numpy": "<u2"},
+            {"kind": "integer", "minimum": 0},
+        ),
+        (
+            {"dtype": "string", "shape": [], "enum_strs": ["Off", "On"]},
+            {"kind": "literal", "values": ["Off", "On"]},
+        ),
+        (
+            {"dtype": "string", "shape": [], "choices": ["A", "B"]},
+            {"kind": "literal", "values": ["A", "B"]},
+        ),
+        # The current shape isn't a fixed one.
+        (
+            {"dtype": "array", "shape": [512, 256], "dtype_numpy": "<f8"},
+            {"kind": "array", "items": {"kind": "number"}, "dimensions": 2},
+        ),
+        (
+            {"dtype": "array", "shape": [8]},
+            {"kind": "array", "items": {"kind": "any"}, "dimensions": 1},
+        ),
+        ({"dtype": "array", "shape": []}, None),
+    ],
+)
+def test_datakey_types(datakey, expected):
+    assert datakey_type({"source": "x", **datakey}) == expected
+
+
+class _Camera(ophyd.Device):
+    image = ophyd.Component(ophyd.Signal, value=np.zeros((4, 3)))
+    mode = ophyd.Component(ophyd.Signal, value="Off")
+
+
+def test_ophyd_signals_take_their_type_from_their_datakey():
+    devices = device_registry({"cam": _Camera(name="cam")})["devices"]
+    children = devices["cam"]["children"]
+    movable = "bluesky.protocols.Movable"
+    assert children["image"]["type_arguments"][movable] == [
+        {"kind": "array", "items": {"kind": "any"}, "dimensions": 2}
+    ]
+    assert children["mode"]["type_arguments"][movable] == [{"kind": "string"}]
+    assert "type_arguments" not in devices["cam"]
+    assert (
+        device_registry({"cam": _Camera(name="cam")}, describe=False)["devices"]["cam"][
+            "children"
+        ]["mode"].get("type_arguments")
+        is None
+    )

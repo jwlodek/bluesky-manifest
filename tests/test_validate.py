@@ -1,10 +1,11 @@
 import dataclasses
 import enum
 import re
-from typing import Annotated
+from typing import Annotated, Literal
 
 import bluesky.plan_stubs as bps
 import jsonschema
+import numpy as np
 import pytest
 from annotated_types import Gt, Le, MaxLen, MinLen
 from bluesky.protocols import Movable, Readable
@@ -195,3 +196,27 @@ def test_value_schema_translates_constraints():
     }
     # Float steps aren't checked: 0.3 is not a binary multiple of 0.1.
     assert value_schema({"kind": "number", "step": 0.1}) == {"type": "number"}
+
+
+def load_pattern(
+    pattern: np.ndarray[tuple[Literal[2], int], np.dtype[np.float64]],
+):
+    yield from bps.null()
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ([[0, 1.5], [2, 3]], None),
+        ([[0, 1.5]], "pattern: [[0, 1.5]] has fewer than 2 items"),
+        ([[0, 1], [2, "x"]], "pattern[1][1]: 'x' is not of type 'number'"),
+        ([[0, 1], 2], "pattern[1]: 2 is not of type 'array'"),
+    ],
+)
+def test_arrays_are_nested_lists_of_their_shape(value, message):
+    catalog = PlanCatalog.from_dict(plan_catalog({"load_pattern": load_pattern}))
+    call = {"plan": "load_pattern", "args": [value], "kwargs": {}}
+    errors = validate_call(catalog, call)
+    assert errors == ([] if message is None else [message])
+    schema = jsonschema.Draft202012Validator(call_schema(catalog["load_pattern"]))
+    assert schema.is_valid(call) is (message is None)

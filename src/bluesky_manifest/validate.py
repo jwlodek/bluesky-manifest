@@ -42,6 +42,7 @@ from pydantic_core import PydanticCustomError
 
 from bluesky_manifest.model import (
     AnyType,
+    ArrayType,
     BooleanType,
     CyclerType,
     DeviceRegistry,
@@ -159,8 +160,16 @@ class _Types:
                 unique = Field(json_schema_extra={"uniqueItems": True})
                 return Annotated[items, limits, unique, AfterValidator(_unique)]
             return Annotated[items, limits]
+        if isinstance(expr, ArrayType):
+            nested = self(expr.items)
+            for dimension in reversed(range(expr.dimensions)):
+                size = expr.size(dimension)
+                nested = Annotated[
+                    list[nested],  # type: ignore[valid-type]
+                    Field(min_length=size, max_length=size),
+                ]
+            return nested
         if isinstance(expr, TupleType):
-            # Strict tuples only accept tuples; JSON gives arrays.
             items = (
                 tuple[tuple(self(i) for i in expr.items)] if expr.items else tuple[()]
             )  # type: ignore[misc]
@@ -335,7 +344,7 @@ def _json_types(expr: TypeExpr) -> list[str]:
             else [c.value for c in expr.choices]
         )
         return list(dict.fromkeys(_json_type(v) for v in values))
-    if isinstance(expr, SequenceType | TupleType | CyclerType):
+    if isinstance(expr, SequenceType | ArrayType | TupleType | CyclerType):
         return ["array"]
     if isinstance(expr, DeviceType | PlanType | RecordType | MappingType):
         return ["object"]

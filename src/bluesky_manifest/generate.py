@@ -371,6 +371,18 @@ def _subtype_mismatch(source: dict[str, Any], target: dict[str, Any]) -> str | N
             if (reason := _subtype_mismatch(a, b)) is not None:
                 return f"item {i} may not fit: {reason}"
         return None
+    if s == t == "array":
+        if source["dimensions"] != target["dimensions"]:
+            return (
+                f"it has {source['dimensions']} dimensions, not {target['dimensions']}"
+            )
+        mine = source.get("shape") or [None] * source["dimensions"]
+        for dimension, size in enumerate(target.get("shape") or []):
+            if size is not None and mine[dimension] != size:
+                return f"dimension {dimension} may not have {size} items"
+        if (reason := _subtype_mismatch(source["items"], target["items"])) is not None:
+            return f"an element may not fit: {reason}"
+        return None
     if s == t == "mapping":
         if (
             reason := _subtype_mismatch(source["values"], target["values"])
@@ -607,6 +619,10 @@ def _type_expr(hint: Any, records: set[type]) -> dict[str, Any]:
     if origin is not None and is_device_type(origin):
         # Generic devices and protocols, e.g. Movable[float] or Movable[T].
         return _device_generic(origin, args, records)
+    if hint is np.ndarray or origin is np.ndarray:
+        return _array(args, hint)
+    if isinstance(hint, type) and issubclass(hint, np.generic):
+        return _element(hint)
     if hint is bool:
         return {"kind": "boolean"}
     if hint is int:
@@ -629,6 +645,58 @@ def _any(hint: Any) -> dict[str, Any]:
     if hint is not None:
         expr["python"] = getattr(hint, "__name__", None) or repr(hint)
     return expr
+
+
+def _array(args: tuple[Any, ...], hint: Any) -> dict[str, Any]:
+    """Return the type of ``np.ndarray[shape, np.dtype[scalar]]``.
+
+    The shape must give the number of dimensions, e.g. ``tuple[int, int]``;
+    ``Literal[3]`` fixes a dimension's size. Otherwise it is ``any``.
+    """
+    if len(args) != 2 or typing.get_origin(args[0]) is not tuple:
+        return _any(hint)
+    sizes = typing.get_args(args[0])
+    if not sizes or Ellipsis in sizes:
+        return _any(hint)
+    shape: list[int | None] = []
+    for size in sizes:
+        literal = (
+            typing.get_args(size) if typing.get_origin(size) is typing.Literal else ()
+        )
+        if size is int or size is typing.Any:
+            shape.append(None)
+        elif len(literal) == 1 and type(literal[0]) is int and literal[0] >= 0:
+            shape.append(literal[0])
+        else:
+            return _any(hint)
+    dtype_args = (
+        typing.get_args(args[1]) if typing.get_origin(args[1]) is np.dtype else ()
+    )
+    expr: dict[str, Any] = {
+        "kind": "array",
+        "items": _element(dtype_args[0]) if dtype_args else _any(None),
+        "dimensions": len(shape),
+    }
+    if any(size is not None for size in shape):
+        expr["shape"] = shape
+    return expr
+
+
+def _element(scalar: Any) -> dict[str, Any]:
+    """Return the type of a numpy scalar type, e.g. ``np.float64``."""
+    if not isinstance(scalar, type):
+        return _any(None)
+    if issubclass(scalar, np.bool_):
+        return {"kind": "boolean"}
+    if issubclass(scalar, np.unsignedinteger):
+        return {"kind": "integer", "minimum": 0}
+    if issubclass(scalar, np.integer):
+        return {"kind": "integer"}
+    if issubclass(scalar, np.floating):
+        return {"kind": "number"}
+    if issubclass(scalar, np.str_):
+        return {"kind": "string"}
+    return _any(scalar)
 
 
 def _enum(cls: type[enum.Enum]) -> dict[str, Any]:
@@ -896,7 +964,7 @@ def _gui_buildable(expr: dict[str, Any]) -> bool:
         return True
     if kind == "union":
         return any(_gui_buildable(o) for o in expr["options"])
-    if kind == "sequence":
+    if kind in ("sequence", "array"):
         return _gui_buildable(expr["items"])
     if kind in ("tuple", "cycler"):
         return all(_gui_buildable(i) for i in expr["items"])
@@ -1400,6 +1468,61 @@ def _set_datakey(node: dict[str, Any], signal: Any, descriptions: Mapping[str, A
     datakey = _json_safe(descriptions[key])
     if isinstance(datakey, dict) and {"dtype", "shape", "source"} <= datakey.keys():
         node["datakey"] = datakey
+        _add_datakey_arguments(node, datakey)
+
+
+#: Generic protocols whose type argument is a signal's value type.
+_SIGNAL_VALUE_PROTOCOLS = ("Readable", "Movable", "Locatable", "Subscribable")
+_DTYPES = {
+    "number": {"kind": "number"},
+    "integer": {"kind": "integer"},
+    "boolean": {"kind": "boolean"},
+    "string": {"kind": "string"},
+}
+
+
+def _add_datakey_arguments(node: dict[str, Any], datakey: dict[str, Any]):
+    """Give a signal with no type from Python (an ophyd one) its datakey's type."""
+    if (value := datakey_type(datakey)) is None:
+        return
+    arguments = node.setdefault("type_arguments", {})
+    for protocol in _SIGNAL_VALUE_PROTOCOLS:
+        name = f"bluesky.protocols.{protocol}"
+        if protocol in node["protocols"] and name not in arguments:
+            arguments[name] = [value]
+    if not arguments:
+        del node["type_arguments"]
+
+
+def datakey_type(datakey: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return the type of the values described by an event-model ``DataKey``.
+
+    The element type comes from ``dtype_numpy``, else ``dtype``; a string's
+    ``choices`` (or ophyd's ``enum_strs``) make it a ``literal``. A non-empty
+    ``shape`` makes it an ``array`` with that many dimensions, but not those
+    sizes: a data key gives the current shape, not whether it is fixed. None
+    if the type isn't known.
+    """
+    element = _any(None)
+    dtype_numpy = datakey.get("dtype_numpy")
+    if isinstance(dtype_numpy, str) and dtype_numpy:
+        try:
+            element = _element(np.dtype(dtype_numpy).type)
+        except TypeError:
+            pass
+    if element["kind"] == "any":
+        element = dict(_DTYPES.get(datakey.get("dtype"), element))
+    choices = datakey.get("choices") or datakey.get("enum_strs")
+    if element["kind"] == "string" and choices:
+        if isinstance(choices, list) and all(isinstance(c, str) for c in choices):
+            element = {"kind": "literal", "values": list(choices)}
+    shape = datakey.get("shape")
+    dimensions = len(shape) if isinstance(shape, list) else 0
+    if dimensions:
+        return {"kind": "array", "items": element, "dimensions": dimensions}
+    if datakey.get("dtype") == "array" or element["kind"] == "any":
+        return None
+    return element
 
 
 def _json_safe(obj: Any) -> Any:

@@ -218,6 +218,31 @@ class SequenceType(_Model):
     unique: bool = False
 
 
+class ArrayType(_Model):
+    """An n-dimensional array, as ``numpy.ndarray``, of ``items`` elements.
+
+    Passed as nested lists, ``dimensions`` deep. ``shape`` gives each
+    dimension's size, or null where it may be any size; without it, any.
+    """
+
+    kind: Literal["array"]
+    items: TypeExpr = Field(description="The type of each element.")
+    dimensions: Annotated[int, Field(ge=1)]
+    shape: list[Annotated[int, Field(ge=0)] | None] | None = Field(
+        None, description="Each dimension's size, or null if it isn't fixed."
+    )
+
+    @model_validator(mode="after")
+    def _shape_matches_dimensions(self) -> ArrayType:
+        if self.shape is not None and len(self.shape) != self.dimensions:
+            raise ValueError(f"shape must have {self.dimensions} sizes")
+        return self
+
+    def size(self, dimension: int) -> int | None:
+        """Return the fixed size of ``dimension``, or None if it may be any."""
+        return None if self.shape is None else self.shape[dimension]
+
+
 class TupleType(_Model):
     """Fixed length, positionally typed, as ``tuple[int, float]``."""
 
@@ -339,6 +364,7 @@ TYPE_MODELS: tuple[type[_Model], ...] = (
     DeviceType,
     PlanType,
     SequenceType,
+    ArrayType,
     TupleType,
     MappingType,
     UnionType,
@@ -360,6 +386,7 @@ TypeExpr = Annotated[
     | DeviceType
     | PlanType
     | SequenceType
+    | ArrayType
     | TupleType
     | MappingType
     | UnionType
@@ -385,7 +412,7 @@ def children(expr: TypeExpr) -> list[TypeExpr]:
     """Return the type expressions directly inside ``expr``."""
     if isinstance(expr, DeviceType):
         return [a for args in expr.arguments.values() for a in args]
-    if isinstance(expr, SequenceType):
+    if isinstance(expr, SequenceType | ArrayType):
         return [expr.items]
     if isinstance(expr, TupleType | CyclerType):
         return list(expr.items)
@@ -469,6 +496,8 @@ def type_mismatch(
         return _length_mismatch(value, expr.min_length, expr.max_length)
     if isinstance(expr, SequenceType | TupleType):
         return _items_mismatch(expr, value)
+    if isinstance(expr, ArrayType):
+        return _array_mismatch(expr, value)
     if isinstance(expr, CyclerType):
         return _cycler_mismatch(expr, value)
     if isinstance(expr, MappingType):
@@ -525,6 +554,15 @@ def type_fits(
         return source.name == target.name or mine <= theirs
     if isinstance(source, RecordType) and isinstance(target, RecordType):
         return source.name == target.name
+    if isinstance(source, ArrayType) and isinstance(target, ArrayType):
+        return (
+            source.dimensions == target.dimensions
+            and all(
+                target.size(d) in (None, source.size(d))
+                for d in range(target.dimensions)
+            )
+            and type_fits(source.items, target.items)
+        )
     if isinstance(source, SequenceType | MappingType | TupleType):
         mine, theirs = children(source), children(target)
         return len(mine) == len(theirs) and all(
@@ -586,6 +624,34 @@ def _items_mismatch(expr: SequenceType | TupleType, value: Any) -> str | None:
         if (reason := type_mismatch(item_expr, item)) is not None:
             return reason
     return None
+
+
+def _array_mismatch(expr: ArrayType, value: Any) -> str | None:
+    # A numpy array is checked as the nested lists it is passed as.
+    if callable(getattr(value, "tolist", None)) and hasattr(value, "ndim"):
+        if value.ndim != expr.dimensions:
+            return f"it has {value.ndim} dimensions, not {expr.dimensions}"
+        value = value.tolist()
+    return _nested_mismatch(expr, value, 0)
+
+
+def _nested_mismatch(expr: ArrayType, value: Any, dimension: int) -> str | None:
+    if dimension == expr.dimensions:
+        return type_mismatch(expr.items, value)
+    if isinstance(value, str | bytes) or not isinstance(value, Sequence):
+        return f"{_short(value)} is not {expr.dimensions - dimension}-dimensional"
+    size = expr.size(dimension)
+    if size is not None and len(value) != size:
+        return f"dimension {dimension} has {len(value)} items, not {size}"
+    for item in value:
+        if (reason := _nested_mismatch(expr, item, dimension + 1)) is not None:
+            return reason
+    return None
+
+
+def _short(value: Any, limit: int = 40) -> str:
+    text = repr(value)
+    return text if len(text) <= limit else f"{text[: limit - 5]}...{text[-1]}"
 
 
 def _cycler_mismatch(expr: CyclerType, value: Any) -> str | None:

@@ -85,6 +85,7 @@ Every type is an object with a `kind`:
 | `device`   | `protocols` (all required), `classes` (any one of), `signals`, `exclude_*`/`include_*`, `only_devices`, `arguments` | a device class or protocol           |
 | `plan`     | `names`                                                                                          | a plan passed as an argument         |
 | `sequence` | `items`, `min_items`, `max_items`, `unique`                                                      | `list[T]`, `Sequence[T]`             |
+| `array`    | `items` (the element type), `dimensions`, `shape` (each dimension's size, or null if not fixed)   | `numpy.ndarray`; see [Arrays](#arrays) |
 | `tuple`    | `items` (one type per position)                                                                  | `tuple[A, B]`                        |
 | `mapping`  | `values`, `min_items`, `max_items`                                                               | `dict[str, T]`                       |
 | `union`    | `options`                                                                                        | `A \| B`                             |
@@ -237,6 +238,18 @@ An ophyd-async signal's type is set when it's made, not by its class, so its
 `soft_signal_rw(Gain)` is a `Movable[Gain]`, an `enum` with `Gain`'s name and
 choices. An argument still a TypeVar after these is left out.
 
+A signal with no type from Python, such as an ophyd one, takes its value type
+from its [data key](#device-registry) once described (`datakey_type`), for each
+of `Readable`, `Movable`, `Locatable` and `Subscribable` it satisfies:
+
+- the element type from `dtype_numpy`, else `dtype`; a string's `choices` (or
+  ophyd's `enum_strs`) make it a `literal` of them, not an `enum`;
+- a non-empty `shape` makes it an `array` with that many dimensions, but not
+  those sizes, as a data key gives the current shape, not whether it's fixed.
+
+ophyd reports a boolean signal's `dtype` as `integer`, and a soft signal's
+array without `dtype_numpy`, so its elements are `any`.
+
 The candidates are every top-level device and every descendant, addressed by
 [path](#device-paths). The same check validates user input, so the dropdown
 choices and the validation always agree.
@@ -256,6 +269,8 @@ The in-process client builds type expressions from type hints
 | `A \| B`, `Union[A, B]`                             | `union`; `optional` if one option is `None`                    |
 | `list[T]`, `Sequence[T]`, `Iterable[T]`, `set[T]`   | `sequence` (`unique` for sets)                                 |
 | `tuple[A, B]`, `tuple[T, ...]`                      | `tuple`, or `sequence` for the variadic form                   |
+| `np.ndarray[tuple[int, int], np.dtype[np.float64]]`, `Array1D[np.float64]` | `array`; see [Arrays](#arrays)          |
+| numpy scalar types, e.g. `np.float64`               | `number`, `integer` (`minimum: 0` if unsigned), `boolean`, `string` |
 | `dict[str, T]`, `Mapping[str, T]`                   | `mapping`                                                      |
 | dataclass                                           | `record`                                                       |
 | `Annotated[T, ...]`                                 | `T`, with constraints taken from the metadata (see below)      |
@@ -299,6 +314,19 @@ ECMAScript (which JSON Schema uses) agree on, so every client reads them the
 same way. Other metadata, such as annotated-types predicates (`IsDigits`,
 `LowerCase`, ...), is ignored: a client can't evaluate an arbitrary Python
 function.
+
+### Arrays
+
+An `array` is passed as nested lists, `dimensions` deep, of `items` values:
+`[[0, 1.5], [2, 3]]` for a 2-by-2 array of numbers. `shape`, if given, has a
+size per dimension, null for one that may be any size; without it, every
+dimension may be any size. A numpy hint must give its number of dimensions,
+as the shape's tuple of sizes: `int` (or `Any`) for any size, `Literal[3]` for
+a fixed one, e.g. `np.ndarray[tuple[Literal[3], int], np.dtype[np.uint8]]` is
+`{"kind": "array", "items": {"kind": "integer", "minimum": 0},
+"dimensions": 2, "shape": [3, null]}`. A hint without them, such as
+`npt.NDArray[np.float64]` or a bare `np.ndarray`, is `any`. One array type fits
+another of as many dimensions, whose fixed sizes it has, if its elements fit.
 
 ### Qualified names
 
@@ -356,6 +384,7 @@ check a `PlanCall` with an off-the-shelf validator:
 | `plan`                              | `{"$plan": name}`, from `names` if given                            |
 | `sequence`                          | `array`, `items`, `minItems`, `maxItems`, `uniqueItems`             |
 | `tuple`                             | `array` with `prefixItems`                                          |
+| `array`                             | `array` of `array`s, `dimensions` deep, of the elements; a fixed size is `minItems` and `maxItems` |
 | `mapping`                           | `object`, `additionalProperties`, `minProperties`, `maxProperties`  |
 | `union`, `optional`                 | `anyOf` (with `null` for `optional`); in Python, only the option the value is meant for is checked, so errors are about that option |
 | `record`                            | `object` with `$record` fixed to the record's name and a property per field |
@@ -454,7 +483,7 @@ Pydantic models and `TypedDict`s can be described the same way.
 | `access`        | `r`, `rw`, `w`, `x`   | Signals only.                                                                                       |
 | `read_format`   | `hinted`, `read`, `config`, `none` | How its parent reads it.                                                               |
 | `hinted_fields` | list                  | Data keys of its hinted fields, in definition order.                                                |
-| `type_arguments` | object                | Generic (qualified name) to its type arguments, for the generics it is, e.g. `bluesky.protocols.Movable: [{kind: number}]` for what `set()` accepts. See [Type variables](#type-variables). |
+| `type_arguments` | object                | Generic (qualified name) to its type arguments, for the generics it is, e.g. `bluesky.protocols.Movable: [{kind: number}]` for what `set()` accepts; a signal's from its datatype, or its data key. See [Type variables](#type-variables). |
 | `datakey`       | `DataKey`             | Its own data key from `describe()`: dtype, shape, units, precision, limits, choices. event-model's `DataKey`, with any extra keys kept. |
 | `index`         | `int` or `str`        | On `DeviceVector` and `DeviceMap` nodes: children are addressed as `[1]` or `['x']`.                |
 | `children`      | object                | Child name (or index, as a string) to node.                                                         |

@@ -36,6 +36,45 @@
       ],
       "type": "object"
     },
+    "ArrayType": {
+      "additionalProperties": false,
+      "description": "An n-dimensional array, as ``numpy.ndarray``, of ``items`` elements.\n\nPassed as nested lists, ``dimensions`` deep. ``shape`` gives each\ndimension's size, or null where it may be any size; without it, any.",
+      "properties": {
+        "kind": {
+          "const": "array",
+          "type": "string"
+        },
+        "items": {
+          "$ref": "#/$defs/TypeExpr",
+          "description": "The type of each element."
+        },
+        "dimensions": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "shape": {
+          "description": "Each dimension's size, or null if it isn't fixed.",
+          "items": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "items",
+        "dimensions"
+      ],
+      "type": "object"
+    },
     "BooleanType": {
       "additionalProperties": false,
       "description": "A boolean, as ``bool``.",
@@ -1318,6 +1357,9 @@
         },
         {
           "$ref": "#/$defs/SequenceType"
+        },
+        {
+          "$ref": "#/$defs/ArrayType"
         },
         {
           "$ref": "#/$defs/TupleType"

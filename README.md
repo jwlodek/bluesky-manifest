@@ -127,7 +127,9 @@ checked against whatever the chosen device's `set()` takes; in
 and with `def same[T: (int, float)](x: T, y: T)`, `x` and `y` must be the same
 one. The registry records each device's type arguments (`type_arguments`),
 found from its class's generic bases and its methods' signatures, and for an
-ophyd-async signal from its `datatype` (an enum signal keeps its enum class). `Annotated[Crop, Inline()]` asks forms to show a small
+ophyd-async signal from its `datatype` (an enum signal keeps its enum class),
+or for an ophyd signal from its data key. numpy arrays are `array` types,
+with their number of dimensions, any fixed sizes, and element type. `Annotated[Crop, Inline()]` asks forms to show a small
 dataclass's fields on one line.
 
 Two checks help clients working with Python values: `type_mismatch(expr, value)`

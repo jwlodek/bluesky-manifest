@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from typing import Any
 
 import bluesky.plan_stubs as bps
+import numpy as np
 import pytest
 from bluesky.protocols import Movable
 from ophyd_async.core import Device, DeviceVector, init_devices, soft_signal_rw
@@ -21,6 +22,7 @@ from bluesky_manifest import (
     type_mismatch,
     write_catalog,
 )
+from bluesky_manifest.model import as_type
 
 
 class Mode(enum.Enum):
@@ -232,6 +234,17 @@ _SPOT = {
     "name": "x.Spot",
     "fields": [{"name": "x", "type": {"kind": "number"}, "required": True}],
 }
+_MATRIX = {
+    "kind": "array",
+    "items": {"kind": "number"},
+    "dimensions": 2,
+    "shape": [2, None],
+}
+
+
+def test_array_shape_must_give_each_dimension():
+    with pytest.raises(ValidationError, match="shape must have 2 sizes"):
+        as_type({**_MATRIX, "shape": [2]})
 
 
 @pytest.mark.parametrize(
@@ -276,6 +289,12 @@ _SPOT = {
             {"a": 1, "b": 2},
             False,
         ),
+        (_MATRIX, [[1, 2.5], [3, 4]], True),
+        (_MATRIX, np.zeros((2, 7)), True),
+        (_MATRIX, [[1, 2]], False),
+        (_MATRIX, [1, 2], False),
+        (_MATRIX, [[1, "x"], [2, 3]], False),
+        (_MATRIX, np.zeros(2), False),
         (_SPOT, _Spot(1.5), True),
         (_SPOT, {"x": "far"}, False),
         (_SPOT, {}, False),
