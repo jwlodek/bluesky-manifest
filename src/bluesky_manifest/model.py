@@ -310,8 +310,20 @@ class CyclerType(_Model):
 
     kind: Literal["cycler"]
     items: Annotated[list[TypeExpr], Field(min_length=1)]
+    names: list[Identifier] | None = Field(
+        None, description="A name per item, e.g. motor, start, stop; for labels."
+    )
     min_groups: Annotated[int, Field(ge=0)] = 1
     max_groups: Annotated[int, Field(ge=0)] | None = None
+
+    @model_validator(mode="after")
+    def _a_name_per_item(self) -> CyclerType:
+        if self.names is not None and (
+            len(self.names) != len(self.items)
+            or len(set(self.names)) != len(self.names)
+        ):
+            raise ValueError("names must be a distinct name per item")
+        return self
 
 
 class TypeVariableType(_Model):

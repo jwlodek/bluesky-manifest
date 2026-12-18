@@ -253,6 +253,9 @@ plans:
         - kind: type_variable
           name: T
         min_groups: 1
+        names:
+        - device
+        - value
       required: true
       description: device1, value1, device2, value2, ...
     - name: group
@@ -311,6 +314,10 @@ plans:
         - kind: number
         - kind: number
         min_groups: 1
+        names:
+        - motor
+        - start
+        - stop
       required: true
     - name: num
       kind: keyword_only
@@ -453,6 +460,21 @@ devices:
         description: Signal that can be both read and set.
         connected: true
         access: rw
+        type_arguments:
+          ophyd_async.core.SignalR:
+          - kind: number
+          ophyd_async.core.Signal:
+          - kind: number
+          ophyd_async.core.SignalW:
+          - kind: number
+          bluesky.protocols.Readable:
+          - kind: number
+          bluesky.protocols.Movable:
+          - kind: number
+          bluesky.protocols.Locatable:
+          - kind: number
+          bluesky.protocols.Subscribable:
+          - kind: number
         datakey:
           dtype: number
           shape: []
@@ -475,6 +497,13 @@ devices:
         description: Signal that can be read from and monitored.
         connected: true
         access: r
+        type_arguments:
+          ophyd_async.core.Signal:
+          - kind: boolean
+          bluesky.protocols.Readable:
+          - kind: boolean
+          bluesky.protocols.Subscribable:
+          - kind: boolean
         datakey:
           dtype: boolean
           shape: []
@@ -527,6 +556,13 @@ devices:
                 connected: true
                 access: r
                 read_format: hinted
+                type_arguments:
+                  ophyd_async.core.Signal:
+                  - kind: integer
+                  bluesky.protocols.Readable:
+                  - kind: integer
+                  bluesky.protocols.Subscribable:
+                  - kind: integer
                 datakey:
                   dtype: integer
                   shape: []
@@ -552,6 +588,49 @@ devices:
                 description: Signal that can be both read and set.
                 connected: true
                 access: rw
+                type_arguments:
+                  ophyd_async.core.SignalR:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  ophyd_async.core.Signal:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  ophyd_async.core.SignalW:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  bluesky.protocols.Readable:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  bluesky.protocols.Movable:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  bluesky.protocols.Locatable:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  bluesky.protocols.Subscribable:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
                 datakey:
                   dtype: string
                   shape: []
@@ -594,6 +673,13 @@ devices:
                 connected: true
                 access: r
                 read_format: hinted
+                type_arguments:
+                  ophyd_async.core.Signal:
+                  - kind: integer
+                  bluesky.protocols.Readable:
+                  - kind: integer
+                  bluesky.protocols.Subscribable:
+                  - kind: integer
                 datakey:
                   dtype: integer
                   shape: []
@@ -619,6 +705,49 @@ devices:
                 description: Signal that can be both read and set.
                 connected: true
                 access: rw
+                type_arguments:
+                  ophyd_async.core.SignalR:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  ophyd_async.core.Signal:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  ophyd_async.core.SignalW:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  bluesky.protocols.Readable:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  bluesky.protocols.Movable:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  bluesky.protocols.Locatable:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  bluesky.protocols.Subscribable:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
                 datakey:
                   dtype: string
                   shape: []
@@ -661,6 +790,13 @@ devices:
                 connected: true
                 access: r
                 read_format: hinted
+                type_arguments:
+                  ophyd_async.core.Signal:
+                  - kind: integer
+                  bluesky.protocols.Readable:
+                  - kind: integer
+                  bluesky.protocols.Subscribable:
+                  - kind: integer
                 datakey:
                   dtype: integer
                   shape: []
@@ -686,6 +822,49 @@ devices:
                 description: Signal that can be both read and set.
                 connected: true
                 access: rw
+                type_arguments:
+                  ophyd_async.core.SignalR:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  ophyd_async.core.Signal:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  ophyd_async.core.SignalW:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  bluesky.protocols.Readable:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  bluesky.protocols.Movable:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  bluesky.protocols.Locatable:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
+                  bluesky.protocols.Subscribable:
+                  - kind: enum
+                    name: ophyd_async.sim._point_detector.EnergyMode
+                    choices:
+                    - value: Low Energy
+                    - value: High Energy
                 datakey:
                   dtype: string
                   shape: []
@@ -794,6 +973,13 @@ devices:
             connected: true
             access: r
             read_format: hinted
+            type_arguments:
+              ophyd_async.core.Signal:
+              - kind: number
+              bluesky.protocols.Readable:
+              - kind: number
+              bluesky.protocols.Subscribable:
+              - kind: number
             datakey:
               dtype: number
               shape: []
@@ -816,6 +1002,13 @@ devices:
             description: Signal that can be read from and monitored.
             connected: true
             access: r
+            type_arguments:
+              ophyd_async.core.Signal:
+              - kind: integer
+              bluesky.protocols.Readable:
+              - kind: integer
+              bluesky.protocols.Subscribable:
+              - kind: integer
             datakey:
               dtype: integer
               shape: []
@@ -842,6 +1035,21 @@ devices:
             description: Signal that can be both read and set.
             connected: true
             access: rw
+            type_arguments:
+              ophyd_async.core.SignalR:
+              - kind: number
+              ophyd_async.core.Signal:
+              - kind: number
+              ophyd_async.core.SignalW:
+              - kind: number
+              bluesky.protocols.Readable:
+              - kind: number
+              bluesky.protocols.Movable:
+              - kind: number
+              bluesky.protocols.Locatable:
+              - kind: number
+              bluesky.protocols.Subscribable:
+              - kind: number
             datakey:
               dtype: number
               shape: []
@@ -868,6 +1076,21 @@ devices:
             description: Signal that can be both read and set.
             connected: true
             access: rw
+            type_arguments:
+              ophyd_async.core.SignalR:
+              - kind: number
+              ophyd_async.core.Signal:
+              - kind: number
+              ophyd_async.core.SignalW:
+              - kind: number
+              bluesky.protocols.Readable:
+              - kind: number
+              bluesky.protocols.Movable:
+              - kind: number
+              bluesky.protocols.Locatable:
+              - kind: number
+              bluesky.protocols.Subscribable:
+              - kind: number
             datakey:
               dtype: number
               shape: []
@@ -894,6 +1117,21 @@ devices:
             description: Signal that can be both read and set.
             connected: true
             access: rw
+            type_arguments:
+              ophyd_async.core.SignalR:
+              - kind: number
+              ophyd_async.core.Signal:
+              - kind: number
+              ophyd_async.core.SignalW:
+              - kind: number
+              bluesky.protocols.Readable:
+              - kind: number
+              bluesky.protocols.Movable:
+              - kind: number
+              bluesky.protocols.Locatable:
+              - kind: number
+              bluesky.protocols.Subscribable:
+              - kind: number
             datakey:
               dtype: number
               shape: []
@@ -921,6 +1159,21 @@ devices:
             description: Signal that can be both read and set.
             connected: true
             access: rw
+            type_arguments:
+              ophyd_async.core.SignalR:
+              - kind: integer
+              ophyd_async.core.Signal:
+              - kind: integer
+              ophyd_async.core.SignalW:
+              - kind: integer
+              bluesky.protocols.Readable:
+              - kind: integer
+              bluesky.protocols.Movable:
+              - kind: integer
+              bluesky.protocols.Locatable:
+              - kind: integer
+              bluesky.protocols.Subscribable:
+              - kind: integer
             datakey:
               dtype: integer
               shape: []
@@ -1007,6 +1260,13 @@ devices:
             connected: true
             access: r
             read_format: hinted
+            type_arguments:
+              ophyd_async.core.Signal:
+              - kind: number
+              bluesky.protocols.Readable:
+              - kind: number
+              bluesky.protocols.Subscribable:
+              - kind: number
             datakey:
               dtype: number
               shape: []
@@ -1029,6 +1289,13 @@ devices:
             description: Signal that can be read from and monitored.
             connected: true
             access: r
+            type_arguments:
+              ophyd_async.core.Signal:
+              - kind: integer
+              bluesky.protocols.Readable:
+              - kind: integer
+              bluesky.protocols.Subscribable:
+              - kind: integer
             datakey:
               dtype: integer
               shape: []
@@ -1055,6 +1322,21 @@ devices:
             description: Signal that can be both read and set.
             connected: true
             access: rw
+            type_arguments:
+              ophyd_async.core.SignalR:
+              - kind: number
+              ophyd_async.core.Signal:
+              - kind: number
+              ophyd_async.core.SignalW:
+              - kind: number
+              bluesky.protocols.Readable:
+              - kind: number
+              bluesky.protocols.Movable:
+              - kind: number
+              bluesky.protocols.Locatable:
+              - kind: number
+              bluesky.protocols.Subscribable:
+              - kind: number
             datakey:
               dtype: number
               shape: []
@@ -1081,6 +1363,21 @@ devices:
             description: Signal that can be both read and set.
             connected: true
             access: rw
+            type_arguments:
+              ophyd_async.core.SignalR:
+              - kind: number
+              ophyd_async.core.Signal:
+              - kind: number
+              ophyd_async.core.SignalW:
+              - kind: number
+              bluesky.protocols.Readable:
+              - kind: number
+              bluesky.protocols.Movable:
+              - kind: number
+              bluesky.protocols.Locatable:
+              - kind: number
+              bluesky.protocols.Subscribable:
+              - kind: number
             datakey:
               dtype: number
               shape: []
@@ -1107,6 +1404,21 @@ devices:
             description: Signal that can be both read and set.
             connected: true
             access: rw
+            type_arguments:
+              ophyd_async.core.SignalR:
+              - kind: number
+              ophyd_async.core.Signal:
+              - kind: number
+              ophyd_async.core.SignalW:
+              - kind: number
+              bluesky.protocols.Readable:
+              - kind: number
+              bluesky.protocols.Movable:
+              - kind: number
+              bluesky.protocols.Locatable:
+              - kind: number
+              bluesky.protocols.Subscribable:
+              - kind: number
             datakey:
               dtype: number
               shape: []
@@ -1134,6 +1446,21 @@ devices:
             description: Signal that can be both read and set.
             connected: true
             access: rw
+            type_arguments:
+              ophyd_async.core.SignalR:
+              - kind: integer
+              ophyd_async.core.Signal:
+              - kind: integer
+              ophyd_async.core.SignalW:
+              - kind: integer
+              bluesky.protocols.Readable:
+              - kind: integer
+              bluesky.protocols.Movable:
+              - kind: integer
+              bluesky.protocols.Locatable:
+              - kind: integer
+              bluesky.protocols.Subscribable:
+              - kind: integer
             datakey:
               dtype: integer
               shape: []
@@ -1161,6 +1488,21 @@ devices:
     connected: false
     baseline: true
     access: rw
+    type_arguments:
+      ophyd_async.core.SignalR:
+      - kind: number
+      ophyd_async.core.Signal:
+      - kind: number
+      ophyd_async.core.SignalW:
+      - kind: number
+      bluesky.protocols.Readable:
+      - kind: number
+      bluesky.protocols.Movable:
+      - kind: number
+      bluesky.protocols.Locatable:
+      - kind: number
+      bluesky.protocols.Subscribable:
+      - kind: number
     datakey:
       dtype: number
       shape: []
@@ -1247,6 +1589,13 @@ devices:
         connected: true
         access: r
         read_format: hinted
+        type_arguments:
+          ophyd_async.core.Signal:
+          - kind: number
+          bluesky.protocols.Readable:
+          - kind: number
+          bluesky.protocols.Subscribable:
+          - kind: number
         datakey:
           dtype: number
           shape: []
@@ -1269,6 +1618,13 @@ devices:
         description: Signal that can be read from and monitored.
         connected: true
         access: r
+        type_arguments:
+          ophyd_async.core.Signal:
+          - kind: integer
+          bluesky.protocols.Readable:
+          - kind: integer
+          bluesky.protocols.Subscribable:
+          - kind: integer
         datakey:
           dtype: integer
           shape: []
@@ -1295,6 +1651,21 @@ devices:
         description: Signal that can be both read and set.
         connected: true
         access: rw
+        type_arguments:
+          ophyd_async.core.SignalR:
+          - kind: number
+          ophyd_async.core.Signal:
+          - kind: number
+          ophyd_async.core.SignalW:
+          - kind: number
+          bluesky.protocols.Readable:
+          - kind: number
+          bluesky.protocols.Movable:
+          - kind: number
+          bluesky.protocols.Locatable:
+          - kind: number
+          bluesky.protocols.Subscribable:
+          - kind: number
         datakey:
           dtype: number
           shape: []
@@ -1321,6 +1692,21 @@ devices:
         description: Signal that can be both read and set.
         connected: true
         access: rw
+        type_arguments:
+          ophyd_async.core.SignalR:
+          - kind: number
+          ophyd_async.core.Signal:
+          - kind: number
+          ophyd_async.core.SignalW:
+          - kind: number
+          bluesky.protocols.Readable:
+          - kind: number
+          bluesky.protocols.Movable:
+          - kind: number
+          bluesky.protocols.Locatable:
+          - kind: number
+          bluesky.protocols.Subscribable:
+          - kind: number
         datakey:
           dtype: number
           shape: []
@@ -1347,6 +1733,21 @@ devices:
         description: Signal that can be both read and set.
         connected: true
         access: rw
+        type_arguments:
+          ophyd_async.core.SignalR:
+          - kind: number
+          ophyd_async.core.Signal:
+          - kind: number
+          ophyd_async.core.SignalW:
+          - kind: number
+          bluesky.protocols.Readable:
+          - kind: number
+          bluesky.protocols.Movable:
+          - kind: number
+          bluesky.protocols.Locatable:
+          - kind: number
+          bluesky.protocols.Subscribable:
+          - kind: number
         datakey:
           dtype: number
           shape: []
@@ -1374,6 +1775,21 @@ devices:
         description: Signal that can be both read and set.
         connected: true
         access: rw
+        type_arguments:
+          ophyd_async.core.SignalR:
+          - kind: integer
+          ophyd_async.core.Signal:
+          - kind: integer
+          ophyd_async.core.SignalW:
+          - kind: integer
+          bluesky.protocols.Readable:
+          - kind: integer
+          bluesky.protocols.Movable:
+          - kind: integer
+          bluesky.protocols.Locatable:
+          - kind: integer
+          bluesky.protocols.Subscribable:
+          - kind: integer
         datakey:
           dtype: integer
           shape: []

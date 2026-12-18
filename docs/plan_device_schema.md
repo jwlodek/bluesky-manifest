@@ -91,7 +91,7 @@ Every type is an object with a `kind`:
 | `union`    | `options`                                                                                        | `A \| B`                             |
 | `optional` | `of`                                                                                             | `T \| None`                          |
 | `record`   | `name`, `description`, `fields`, `inline`                                                        | a dataclass; see [Records](#records) |
-| `cycler`   | `items` (one type per position in a group), `min_groups`, `max_groups`                           | `*args` in repeating groups; see [Cyclers](#cyclers) |
+| `cycler`   | `items` (one type per position in a group), `names` (one per item), `min_groups`, `max_groups`   | `*args` in repeating groups; see [Cyclers](#cyclers) |
 | `type_variable` | `name`                                                                                    | a TypeVar; see [Type variables](#type-variables) |
 | `any`      | `python` (the annotation, for display)                                                           | anything else                        |
 
@@ -148,12 +148,23 @@ position in a group is:
 
 ```python
 def move_stage(
-    *moves: Annotated[Movable | float, Cycler(Movable, Annotated[float, Units("mm")], max_groups=2)],
+    *moves: Annotated[
+        Movable | float,
+        Cycler(
+            Movable,
+            Annotated[float, Units("mm")],
+            names=("motor", "position"),
+            max_groups=2,
+        ),
+    ],
 ): ...
 ```
 
 gives `{kind: cycler, items: [{kind: device, ...}, {kind: number, units: mm}],
-min_groups: 1, max_groups: 2}`. Each item must fit the parameter's own hint.
+names: [motor, position], min_groups: 1, max_groups: 2}`. Each item must fit
+the parameter's own hint. `names`, optional, gives each item a distinct
+identifier, for form labels and messages (`needs at least 1 group(s) of
+(motor, position)`).
 With `min_groups` above 0 the parameter is `required`. A `PlanCall` still
 passes the arguments flat in `args`; `validate_call` checks they make whole
 groups and names a bad one by its position in `*args`, e.g. `moves[3]`.
@@ -162,11 +173,12 @@ can't describe repeating groups, so `call_schema` only checks that each
 argument fits some item of a group, and the fewest arguments.
 
 bluesky's own plans annotate these `*args` only as `Movable | Any`, so their
-cyclers are built in (`KNOWN_CYCLERS`): `mv` (`Movable`, any value), `mvr`,
-`scan`, `rel_scan`, `inner_product_scan` and `relative_inner_product_scan`
-(`Movable`, start, stop), `grid_scan` and `rel_grid_scan` (`Movable`, start,
-stop, num), and `list_scan`, `rel_list_scan`, `list_grid_scan` and
-`rel_list_grid_scan` (`Movable`, list of positions). Their motors accept
+cyclers are built in (`KNOWN_CYCLERS`), with these names: `mv` (`device`,
+`value`), `mvr` (`device`, `delta`), `scan`, `rel_scan`, `inner_product_scan`
+and `relative_inner_product_scan` (`motor`, `start`, `stop`), `grid_scan` and
+`rel_grid_scan` (`motor`, `start`, `stop`, `num`), and `list_scan`,
+`rel_list_scan`, `list_grid_scan` and `rel_list_grid_scan` (`motor`,
+`positions`, a list of numbers). Their motors accept
 signals too. Grid scans are described in their current form, with snaking set
 by the `snake_axes` keyword; the older form, with a snake bool after every
 motor but the first, isn't one repeating group, so `validate_call` rejects it.

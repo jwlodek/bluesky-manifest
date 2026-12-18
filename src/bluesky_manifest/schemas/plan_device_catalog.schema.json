@@ -104,6 +104,14 @@
           "minItems": 1,
           "type": "array"
         },
+        "names": {
+          "description": "A name per item, e.g. motor, start, stop; for labels.",
+          "items": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
         "min_groups": {
           "default": 1,
           "minimum": 0,

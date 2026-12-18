@@ -5,6 +5,7 @@ import bluesky.plans as bp
 import jsonschema
 import pytest
 from bluesky.protocols import Movable
+from pydantic import ValidationError
 
 from bluesky_manifest import (
     Cycler,
@@ -19,10 +20,14 @@ from bluesky_manifest import (
     type_mismatch,
     validate_call,
 )
+from bluesky_manifest.model import as_type
 
 
 def move(
-    *pairs: Annotated[Movable | float, Cycler(Movable, Annotated[float, Units("mm")])],
+    *pairs: Annotated[
+        Movable | float,
+        Cycler(Movable, Annotated[float, Units("mm")], names=("motor", "position")),
+    ],
     settle: float = 0,
 ):
     """Move pairs of motor and position."""
@@ -70,6 +75,7 @@ def test_cycler_describes_the_groups_of_args():
             {"kind": "device", "protocols": ["Movable"]},
             {"kind": "number", "units": "mm"},
         ],
+        "names": ["motor", "position"],
         "min_groups": 1,
     }
 
@@ -96,6 +102,8 @@ def test_bluesky_plans_get_their_cyclers_without_annotations(catalog):
     # Grid scans in the current form; snaking is set by snake_axes.
     kinds = [i["kind"] for i in args("grid_scan")["items"]]
     assert kinds == ["device", "number", "number", "integer"]
+    assert args("grid_scan")["names"] == ["motor", "start", "stop", "num"]
+    assert args("mv")["names"] == ["device", "value"]
 
 
 @pytest.mark.parametrize(
@@ -104,7 +112,7 @@ def test_bluesky_plans_get_their_cyclers_without_annotations(catalog):
         ([_device("m"), 1.5], []),
         ([_device("m"), 1, _device("m"), 2], []),
         ([_device("m")], ["pairs: 1 arguments don't make whole groups of 2"]),
-        ([], ["pairs: needs at least 1 group(s) of (device, number)"]),
+        ([], ["pairs: needs at least 1 group(s) of (motor, position)"]),
         (
             [_device("m"), 1, _device("det"), "x"],
             ["pairs[2].$device: 'det'", "pairs[3]:"],
@@ -136,7 +144,14 @@ def test_misused_cyclers_leave_the_plan_out(caplog):
 
 
 @pytest.mark.parametrize(
-    "kwargs", [{}, {"min_groups": -1}, {"min_groups": 2, "max_groups": 1}]
+    "kwargs",
+    [
+        {},
+        {"min_groups": -1},
+        {"min_groups": 2, "max_groups": 1},
+        {"names": ("motor", "start")},
+        {"names": ("not a name",)},
+    ],
 )
 def test_cycler_arguments_are_checked(kwargs):
     with pytest.raises(TypeError):
@@ -189,3 +204,8 @@ def test_with_signals_lets_a_device_parameter_take_signals(registry):
     assert registry.find(expr["of"]) == ["m", "gain"]
     with pytest.raises(TypeError, match="WithSignals only applies"):
         type_expr(Annotated[float, WithSignals()])
+
+
+def test_a_cycler_document_names_each_item_once():
+    with pytest.raises(ValidationError, match="a distinct name per item"):
+        as_type({"kind": "cycler", "items": [{"kind": "number"}], "names": ["a", "b"]})

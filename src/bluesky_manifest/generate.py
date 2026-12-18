@@ -22,7 +22,7 @@ import pydoc
 import re
 import types
 import typing
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -229,25 +229,44 @@ class Cycler:
         def scan(*args: Annotated[Movable | float, Cycler(Movable, float, float)])
 
     Each item is a type hint, so ``Annotated`` units and bounds work. Every
-    item must fit the parameter's own hint. ``min_groups`` and ``max_groups``
+    item must fit the parameter's own hint. ``names`` names each item, for
+    form labels and messages, e.g. ``Cycler(Movable, float, float,
+    names=("motor", "start", "stop"))``. ``min_groups`` and ``max_groups``
     bound the number of groups. Only for a ``*args`` parameter.
 
     Raises
     ------
     TypeError
-        If there are no items or the group bounds are inconsistent.
+        If there are no items, the names aren't one distinct identifier per
+        item, or the group bounds are inconsistent.
     """
 
     items: tuple[Any, ...]
+    names: tuple[str, ...] | None
     min_groups: int
     max_groups: int | None
 
-    def __init__(self, *items: Any, min_groups: int = 1, max_groups: int | None = None):
+    def __init__(
+        self,
+        *items: Any,
+        names: Sequence[str] | None = None,
+        min_groups: int = 1,
+        max_groups: int | None = None,
+    ):
         if not items:
             raise TypeError("Cycler takes the type of each item in a group")
+        if names is not None:
+            names = tuple(names)
+            if (
+                len(names) != len(items)
+                or len(set(names)) != len(names)
+                or not all(isinstance(n, str) and n.isidentifier() for n in names)
+            ):
+                raise TypeError("Cycler names must be one distinct identifier per item")
         if min_groups < 0 or (max_groups is not None and max_groups < min_groups):
             raise TypeError("Cycler needs 0 <= min_groups <= max_groups")
         object.__setattr__(self, "items", items)
+        object.__setattr__(self, "names", names)
         object.__setattr__(self, "min_groups", min_groups)
         object.__setattr__(self, "max_groups", max_groups)
 
@@ -256,17 +275,19 @@ class Cycler:
 _MOVER = Annotated[Movable, WithSignals()]
 T = typing.TypeVar("T")
 _T: Any = T  # a TypeVar used as a value, in Cycler
-_FLOAT_RANGE = Cycler(_MOVER, float, float)
-_POSITIONS = Cycler(_MOVER, list[float])
-_GRID = Cycler(_MOVER, float, float, int)
+_FLOAT_RANGE = Cycler(_MOVER, float, float, names=("motor", "start", "stop"))
+_POSITIONS = Cycler(_MOVER, list[float], names=("motor", "positions"))
+_GRID = Cycler(_MOVER, float, float, int, names=("motor", "start", "stop", "num"))
 #: Cyclers of bluesky's own plans, whose ``*args`` are annotated only as
 #: ``Movable | Any``. Grid scans take the current form, motor, start, stop, num,
 #: with snaking set by ``snake_axes``; the older form with a snake bool after
 #: every motor but the first doesn't fit one repeating group.
 KNOWN_CYCLERS: dict[str, Cycler] = {
     # mv's values are whatever each device's set() takes.
-    "bluesky.plan_stubs.mv": Cycler(Annotated[Movable[_T], WithSignals()], _T),
-    "bluesky.plan_stubs.mvr": Cycler(_MOVER, float),
+    "bluesky.plan_stubs.mv": Cycler(
+        Annotated[Movable[_T], WithSignals()], _T, names=("device", "value")
+    ),
+    "bluesky.plan_stubs.mvr": Cycler(_MOVER, float, names=("device", "delta")),
     "bluesky.plans.scan": _FLOAT_RANGE,
     "bluesky.plans.rel_scan": _FLOAT_RANGE,
     "bluesky.plans.inner_product_scan": _FLOAT_RANGE,
@@ -860,6 +881,8 @@ def _cycler(hint_expr: dict[str, Any], cycler: Cycler) -> dict[str, Any]:
         "items": items,
         "min_groups": cycler.min_groups,
     }
+    if cycler.names is not None:
+        expr["names"] = list(cycler.names)
     if cycler.max_groups is not None:
         expr["max_groups"] = cycler.max_groups
     return expr

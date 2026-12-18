@@ -850,7 +850,7 @@ def _group_errors(param: Parameter, count: int) -> list[str]:
     expr = param.type
     assert isinstance(expr, CyclerType)
     size, count = len(expr.items), max(count, 0)
-    pattern = ", ".join(_kind_label(i) for i in expr.items)
+    pattern = ", ".join(expr.names or [_kind_label(i) for i in expr.items])
     if count % size:
         return [
             f"{param.name}: {count} arguments don't make whole groups of "
