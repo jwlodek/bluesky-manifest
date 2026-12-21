@@ -1,20 +1,28 @@
+import dataclasses
 import enum
+import json
 from collections.abc import Sequence
 from typing import Any
 
 import bluesky.plan_stubs as bps
+import numpy as np
 import pytest
 from bluesky.protocols import Movable
 from ophyd_async.core import Device, DeviceVector, init_devices, soft_signal_rw
 from ophyd_async.sim import SimMotor
+from pydantic import ValidationError
 
 from bluesky_manifest import (
     NO_DEFAULT,
+    SCHEMA_PATH,
     DeviceRegistry,
     PlanCatalog,
+    catalog_schema,
     load_catalog,
+    type_mismatch,
     write_catalog,
 )
+from bluesky_manifest.model import as_type
 
 
 class Mode(enum.Enum):
@@ -70,6 +78,69 @@ def catalog(namespace):
 def test_documents_round_trip(catalog, registry):
     assert PlanCatalog.from_dict(catalog.to_dict()) == catalog
     assert DeviceRegistry.from_dict(registry.to_dict()) == registry
+
+
+def test_documents_keep_only_the_keys_they_were_given(catalog):
+    entry = catalog["scan"].to_dict()
+    assert "gui_supported" not in entry
+    assert "default" not in entry["parameters"][0]
+    assert catalog.to_dict()["schema_version"] == 1
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        {"revision": 0, "plans": {"p": {"name": "p", "parameters": []}}, "x": 1},
+        {
+            "revision": 0,
+            "plans": {
+                "p": {
+                    "name": "p",
+                    "parameters": [
+                        {
+                            "name": "a",
+                            "kind": "keyword_only",
+                            "type": {"kind": "number", "minimum": "0"},
+                            "required": True,
+                        }
+                    ],
+                }
+            },
+        },
+    ],
+)
+def test_malformed_documents_are_rejected_on_load(document):
+    with pytest.raises(ValidationError):
+        PlanCatalog.from_dict(document)
+
+
+def test_aliases_are_only_allowed_on_top_level_devices():
+    node = {"classes": ["x.Device"], "protocols": []}
+    with pytest.raises(ValidationError):
+        DeviceRegistry.from_dict(
+            {"devices": {"d": {**node, "children": {"c": {**node, "aliases": ["y"]}}}}}
+        )
+
+
+def test_datakeys_follow_event_model_and_keep_extra_keys():
+    node = {"classes": ["x.Signal"], "protocols": [], "signal": True}
+    datakey = {"dtype": "number", "shape": [], "source": "ca://x", "custom": 1}
+    registry = DeviceRegistry.from_dict(
+        {"revision": 0, "devices": {"s": {**node, "datakey": datakey}}}
+    )
+    assert registry.to_dict()["devices"]["s"]["datakey"] == datakey
+    with pytest.raises(ValidationError):
+        DeviceRegistry.from_dict(
+            {
+                "revision": 0,
+                "devices": {"s": {**node, "datakey": {**datakey, "dtype": "float"}}},
+            }
+        )
+
+
+def test_committed_schema_is_generated_from_the_models():
+    # Regenerate with: uv run bluesky-manifest-schema
+    assert json.loads(SCHEMA_PATH.read_text()) == catalog_schema()
 
 
 def test_registry_resolves_paths_aliases_and_indexes(registry):
@@ -142,3 +213,93 @@ def test_plans_bind_positional_arguments_to_parameter_names():
     assert plan.bind((), {"points": []}) == {"points": []}
     with pytest.raises(TypeError):
         plan.bind((1, 2, 3, 4), {})
+
+
+class _Speed(enum.Enum):
+    FAST = "Fast"
+
+
+@dataclasses.dataclass
+class _Spot:
+    x: float
+
+
+_SPEED = {
+    "kind": "enum",
+    "name": "x.Speed",
+    "choices": [{"value": "Fast"}, {"value": "Slow"}],
+}
+_SPOT = {
+    "kind": "record",
+    "name": "x.Spot",
+    "fields": [{"name": "x", "type": {"kind": "number"}, "required": True}],
+}
+_MATRIX = {
+    "kind": "array",
+    "items": {"kind": "number"},
+    "dimensions": 2,
+    "shape": [2, None],
+}
+
+
+def test_array_shape_must_give_each_dimension():
+    with pytest.raises(ValidationError, match="shape must have 2 sizes"):
+        as_type({**_MATRIX, "shape": [2]})
+
+
+@pytest.mark.parametrize(
+    ("expr", "value", "fits"),
+    [
+        (None, object(), True),
+        ({"kind": "any"}, object(), True),
+        ({"kind": "boolean"}, True, True),
+        ({"kind": "boolean"}, 1, False),
+        ({"kind": "integer"}, 3, True),
+        ({"kind": "integer"}, 3.0, False),
+        ({"kind": "integer"}, True, False),
+        ({"kind": "integer", "minimum": 1, "maximum": 5}, 6, False),
+        ({"kind": "integer", "step": 2}, 3, False),
+        ({"kind": "number"}, 3, True),
+        ({"kind": "number"}, "3", False),
+        ({"kind": "number", "exclusive_minimum": 0}, 0.0, False),
+        ({"kind": "string", "max_length": 3}, "abcd", False),
+        (_SPEED, "Fast", True),
+        (_SPEED, _Speed.FAST, True),
+        (_SPEED, "Medium", False),
+        ({"kind": "literal", "values": [1, 2]}, 2, True),
+        ({"kind": "optional", "of": {"kind": "integer"}}, None, True),
+        ({"kind": "optional", "of": {"kind": "integer"}}, "1", False),
+        (
+            {"kind": "union", "options": [{"kind": "integer"}, {"kind": "string"}]},
+            "a",
+            True,
+        ),
+        ({"kind": "sequence", "items": {"kind": "integer"}}, [1, 2], True),
+        ({"kind": "sequence", "items": {"kind": "integer"}}, [1, "2"], False),
+        ({"kind": "sequence", "items": {"kind": "string"}}, "ab", False),
+        (
+            {"kind": "sequence", "items": {"kind": "integer"}, "min_items": 2},
+            [1],
+            False,
+        ),
+        ({"kind": "tuple", "items": [{"kind": "integer"}] * 2}, (1, 2, 3), False),
+        ({"kind": "mapping", "values": {"kind": "number"}}, {"a": "x"}, False),
+        (
+            {"kind": "mapping", "values": {"kind": "number"}, "max_items": 1},
+            {"a": 1, "b": 2},
+            False,
+        ),
+        (_MATRIX, [[1, 2.5], [3, 4]], True),
+        (_MATRIX, np.zeros((2, 7)), True),
+        (_MATRIX, [[1, 2]], False),
+        (_MATRIX, [1, 2], False),
+        (_MATRIX, [[1, "x"], [2, 3]], False),
+        (_MATRIX, np.zeros(2), False),
+        (_SPOT, _Spot(1.5), True),
+        (_SPOT, {"x": "far"}, False),
+        (_SPOT, {}, False),
+    ],
+)
+def test_type_mismatch_explains_values_that_do_not_fit(expr, value, fits):
+    reason = type_mismatch(expr, value)
+    assert (reason is None) is fits

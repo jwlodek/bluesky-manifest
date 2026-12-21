@@ -1,13 +1,15 @@
 import dataclasses
 import enum
 import re
-from typing import Annotated
+from typing import Annotated, Literal
 
 import bluesky.plan_stubs as bps
 import jsonschema
+import numpy as np
 import pytest
 from annotated_types import Gt, Le, MaxLen, MinLen
 from bluesky.protocols import Movable, Readable
+from pydantic import ValidationError
 
 from bluesky_manifest import (
     DeviceRegistry,
@@ -88,11 +90,14 @@ _VALID = [
 _INVALID = [
     (_call([], [0, 1]), "detectors: [] should be non-empty"),
     (_call([{"$device": "det"}], [0, 11]), "positions[1]: 11 is greater than"),
-    (_call([{"$device": "det"}], [0, 1], mode="Medium"), "mode: 'Medium' is not one"),
+    (
+        _call([{"$device": "det"}], [0, 1], mode="Medium"),
+        "mode: 'Medium' is not 'Fast' or 'Slow'",
+    ),
     (_call([{"$device": "det"}], [0, 1], sample="ab12"), "sample: 'ab12' does not"),
     (
         _call([{"$device": "det"}], [0, 1], setup={"$record": _SETUP}),
-        "setup: 'motor' is a required property",
+        "setup.motor: missing required field",
     ),
     (
         _call(
@@ -100,7 +105,7 @@ _INVALID = [
             [0, 1],
             setup={"$record": _SETUP, "motor": {"$device": "det"}},
         ),
-        "setup.motor.$device: 'det' is not one of ['motor']",
+        "setup.motor.$device: 'det' is not 'motor'",
     ),
     (_call([{"$device": "temperature"}], [0, 1]), "detectors[0].$device: 'tempera"),
     (
@@ -129,7 +134,7 @@ _INVALID = [
     ),
     (
         _call([{"$device": "det"}], [0, 1], tags={"a": "x", "b": "y", "c": "z"}),
-        "tags: {'a': 'x', 'b': 'y', 'c': 'z'} has too many properties",
+        "tags: {'a': 'x', 'b': 'y', 'c': 'z'} has more than 2 items",
     ),
 ]
 
@@ -155,9 +160,23 @@ def test_invalid_calls_are_reported_by_argument(catalog, registry, call, message
 def test_every_error_in_an_optional_value_is_reported(catalog):
     call = _call([{"$device": "det"}], [0, 1], tags={"a": 1, "$b": "x"})
     assert validate_call(catalog, call) == [
-        "tags: key '$b' may not start with '$'",
         "tags.a: 1 is not of type 'string'",
+        "tags: key '$b' may not start with '$'",
     ]
+
+
+def test_python_clients_validate_arguments_with_the_call_model(catalog, registry):
+    model = catalog["scan"].call_model(registry)
+    arguments = model.model_validate(
+        {"detectors": [{"$device": "det"}], "positions": [0, 1], "mode": "Slow"}
+    )
+    assert arguments.mode == "Slow"
+    assert arguments.positions == [0, 1]
+    with pytest.raises(ValidationError) as raised:
+        # Strict, as JSON: a string is not a number.
+        model.model_validate({"detectors": [{"$device": "det"}], "positions": ["0"]})
+    [error] = raised.value.errors()
+    assert error["loc"] == ("positions", 0)
 
 
 def test_without_a_registry_any_well_formed_device_path_is_accepted(catalog):
@@ -177,3 +196,27 @@ def test_value_schema_translates_constraints():
     }
     # Float steps aren't checked: 0.3 is not a binary multiple of 0.1.
     assert value_schema({"kind": "number", "step": 0.1}) == {"type": "number"}
+
+
+def load_pattern(
+    pattern: np.ndarray[tuple[Literal[2], int], np.dtype[np.float64]],
+):
+    yield from bps.null()
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ([[0, 1.5], [2, 3]], None),
+        ([[0, 1.5]], "pattern: [[0, 1.5]] has fewer than 2 items"),
+        ([[0, 1], [2, "x"]], "pattern[1][1]: 'x' is not of type 'number'"),
+        ([[0, 1], 2], "pattern[1]: 2 is not of type 'array'"),
+    ],
+)
+def test_arrays_are_nested_lists_of_their_shape(value, message):
+    catalog = PlanCatalog.from_dict(plan_catalog({"load_pattern": load_pattern}))
+    call = {"plan": "load_pattern", "args": [value], "kwargs": {}}
+    errors = validate_call(catalog, call)
+    assert errors == ([] if message is None else [message])
+    schema = jsonschema.Draft202012Validator(call_schema(catalog["load_pattern"]))
+    assert schema.is_valid(call) is (message is None)

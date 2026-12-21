@@ -10,22 +10,28 @@ readme = "README.md"
 authors = [
     { name = "Jakub Wlodek", email = "jwlodek@bnl.gov" }
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "annotated-types",
     "bluesky",
     "ophyd-async",
     "docstring-parser",
+    "event-model>=1.23",
     "jsonschema",
     "numpy",
+    "pydantic>=2.12",
     "pyyaml",
 ]
+
+[project.scripts]
+bluesky-manifest-schema = "bluesky_manifest.schema:main"
 
 [project.optional-dependencies]
 examples = ["ophyd-async[sim]"]
 
 [dependency-groups]
 dev = [
+    "ophyd>=1.11.2",
     "ophyd-async[sim]",
     "pytest",
     "pytest-asyncio",

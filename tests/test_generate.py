@@ -3,32 +3,42 @@ import enum
 import functools
 import json
 import re
+import sys
+import types
 from collections.abc import Sequence
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import bluesky.plan_stubs as bps
+import numpy as np
+import ophyd
 import pytest
 import yaml
 from annotated_types import Ge, Gt, MaxLen, MinLen, doc
 from bluesky.protocols import Movable, Readable
 from ophyd_async.core import (
+    Array1D,
     Device,
     DeviceVector,
     StandardReadable,
     init_devices,
     soft_signal_rw,
 )
-from ophyd_async.sim import SimMotor
+from ophyd_async.sim import SimMotor, SimPointDetector
 
 from bluesky_manifest import (
     SCHEMA_PATH,
+    Doc,
+    Excluding,
     Units,
+    datakey_type,
     device_registry,
+    hint_mismatch,
     plan_catalog,
     to_value,
     type_expr,
     write_catalog,
 )
+from bluesky_manifest._names import qualified_name
 
 jsonschema = pytest.importorskip("jsonschema")
 
@@ -115,17 +125,17 @@ def rest_style(count: int):
 
 @dataclasses.dataclass
 class Documented:
-    """Fields documented through ``doc()``."""
+    """Fields documented through ``Doc``."""
 
-    gap: Annotated[float, doc("The gap width.")] = dataclasses.field(
-        default=1.0, metadata={"description": "Ignored: doc() wins."}
+    gap: Annotated[float, Doc("The gap width.")] = dataclasses.field(
+        default=1.0, metadata={"description": "Ignored: Doc wins."}
     )
 
 
 def documented(
-    sample: Annotated[str, doc("Sample name.")],
+    sample: Annotated[str, Doc("Sample name.")],
     setup: Documented,
-    count: Annotated[int, doc("How many to count.")] = 1,
+    count: Annotated[int, Doc("How many to count.")] = 1,
     note: Annotated[str, doc("A note.")] | None = None,
 ):
     """Use descriptions from ``Annotated`` metadata.
@@ -133,7 +143,7 @@ def documented(
     Parameters
     ----------
     count : int
-        Ignored: doc() wins.
+        Ignored: Doc wins.
     """
     yield from bps.null()
 
@@ -238,7 +248,11 @@ def test_device_registry_describes_the_tree(namespace):
         "ophyd_async.core.Device",
     ]
     assert {"Movable", "Readable", "Locatable", "Stoppable"} <= set(motor["protocols"])
-    assert motor["set_type"] == {"kind": "number"}
+    # From StandardMovable[float], through Locatable to Movable.
+    assert motor["type_arguments"]["bluesky.protocols.Movable"] == [{"kind": "number"}]
+    # A soft signal's type is set when it's made, so it comes from its datatype.
+    temperature = devices["temperature"]["type_arguments"]
+    assert temperature["bluesky.protocols.Movable"] == [{"kind": "number"}]
     readback = motor["children"]["user_readback"]
     assert readback["signal"] is True
     assert readback["access"] == "r"
@@ -309,6 +323,24 @@ def test_values_tag_devices_and_records(namespace):
             Annotated[str, re.compile(r"^[A-Z]{2}\d+$")],
             {"kind": "string", "pattern": r"^[A-Z]{2}\d+$"},
         ),
+        (
+            Array1D[np.float64],
+            {"kind": "array", "items": {"kind": "number"}, "dimensions": 1},
+        ),
+        (
+            np.ndarray[tuple[Literal[3], int], np.dtype[np.uint8]],
+            {
+                "kind": "array",
+                "items": {"kind": "integer", "minimum": 0},
+                "dimensions": 2,
+                "shape": [3, None],
+            },
+        ),
+        # The number of dimensions isn't known.
+        (
+            np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+            {"kind": "any", "python": "ndarray"},
+        ),
     ],
 )
 def test_type_expressions(hint, expected):
@@ -323,3 +355,166 @@ def test_write_catalog_writes_both_documents(namespace, tmp_path):
     _assert_valid(registry)
     assert "scan" in catalog["plans"]
     assert "motor" in registry["devices"]
+
+
+class _Image:
+    def __class_getitem__(cls, args):
+        rows, columns, scalar = args
+        return np.ndarray[tuple[rows, columns], np.dtype[scalar]]
+
+
+@dataclasses.dataclass
+class _Spot:
+    x: float
+
+
+@pytest.mark.parametrize(
+    ("hint", "target"),
+    [
+        (int, float),
+        (bool, bool | None),
+        (Annotated[float, Ge(1)], Annotated[float, Gt(0)]),
+        (tuple[int, int], list[float]),
+        (list[SimMotor], Sequence[Movable]),
+        (SimMotor, Movable | list[Movable]),
+        (_Spot | None, _Spot | None),
+        (Any, Readable),
+        (_Image[Literal[4], int, np.int32], _Image[int, int, np.float64]),
+    ],
+)
+def test_hints_whose_values_all_fit_a_type(hint, target):
+    assert hint_mismatch(hint, type_expr(target)) is None
+
+
+@pytest.mark.parametrize(
+    ("hint", "target", "reason"),
+    [
+        (float, int, "may not be an integer"),
+        (int | None, int, "may be None"),
+        (Annotated[float, Ge(0)], Annotated[float, Gt(0)], "exclusive minimum 0"),
+        (list[float], tuple[float, float], "is not"),
+        (SimMotor, Slits, "SimMotor is not one of"),
+        (SimPointDetector, Movable, "SimPointDetector is not Movable"),
+        (str, _Spot, "is not"),
+        (Array1D[np.float64], _Image[int, int, np.float64], "1 dimensions, not 2"),
+        (_Image[int, int, np.int32], _Image[Literal[4], int, np.int32], "dimension 0"),
+        (_Image[int, int, np.float64], _Image[int, int, np.int32], "an element"),
+    ],
+)
+def test_hints_whose_values_may_not_fit_a_type(hint, target, reason):
+    mismatch = hint_mismatch(hint, type_expr(target))
+    assert mismatch is not None and reason in mismatch
+
+
+def test_classes_are_named_by_the_shallowest_package_re_exporting_them(monkeypatch):
+    package, private = types.ModuleType("pkg"), types.ModuleType("pkg._impl")
+
+    class Outer:
+        class Inner:
+            pass
+
+    for cls in (Outer, Outer.Inner):
+        monkeypatch.setattr(cls, "__module__", "pkg._impl")
+    Outer.__qualname__, Outer.Inner.__qualname__ = "Outer", "Outer.Inner"
+    private.Outer = package.Outer = Outer  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pkg", package)
+    monkeypatch.setitem(sys.modules, "pkg._impl", private)
+    assert qualified_name(Outer) == "pkg.Outer"
+    assert qualified_name(Outer.Inner) == "pkg.Outer.Inner"
+    del package.Outer  # type: ignore[attr-defined]
+    assert qualified_name(Outer.Inner) == "pkg._impl.Outer.Inner"
+
+
+def test_classes_named_with_a_private_part_are_left_out(RE):
+    from ophyd_async.sim import PatternGenerator
+
+    with init_devices(mock=True):
+        det = SimPointDetector(PatternGenerator(), name="det")
+    (node,) = device_registry({"det": det})["devices"].values()
+    channel = node["children"]["channel"]["children"]["1"]["classes"]
+    # SimPointDetectorChannel is only importable from ophyd_async.sim._point_detector.
+    assert channel == ["ophyd_async.core.StandardReadable", "ophyd_async.core.Device"]
+    from ophyd_async.sim._point_detector import SimPointDetectorChannel
+
+    with pytest.raises(TypeError, match="not a public class"):
+        Excluding(SimPointDetectorChannel)
+
+
+def test_registry_marks_mock_and_baseline_devices(RE):
+    from bluesky.preprocessors import SupplementalData
+
+    with init_devices(mock=True):
+        mocked = SimMotor(name="mocked")
+    with init_devices():
+        real = SimMotor(name="real")
+    RE.preprocessors.append(SupplementalData(baseline=[real, mocked.velocity]))
+    devices = device_registry(
+        {"mocked": mocked, "real": real, "RE": RE}, describe=False
+    )["devices"]
+    assert devices["mocked"]["mock"] is True
+    assert devices["mocked"]["children"]["velocity"]["mock"] is True
+    assert "mock" not in devices["real"]
+    assert devices["real"]["baseline"] is True
+    assert devices["mocked"]["children"]["velocity"]["baseline"] is True
+    assert "baseline" not in devices["mocked"]
+    # Only a RunEngine's one SupplementalData counts.
+    sd = SupplementalData(baseline=[mocked])
+    devices = device_registry({"mocked": mocked, "sd": sd}, describe=False)["devices"]
+    assert "baseline" not in devices["mocked"]
+    RE.preprocessors.append(sd)
+    devices = device_registry({"real": real, "RE": RE}, describe=False)["devices"]
+    assert "baseline" not in devices["real"]
+
+
+@pytest.mark.parametrize(
+    ("datakey", "expected"),
+    [
+        ({"dtype": "number", "shape": []}, {"kind": "number"}),
+        (
+            {"dtype": "integer", "shape": [], "dtype_numpy": "<u2"},
+            {"kind": "integer", "minimum": 0},
+        ),
+        (
+            {"dtype": "string", "shape": [], "enum_strs": ["Off", "On"]},
+            {"kind": "literal", "values": ["Off", "On"]},
+        ),
+        (
+            {"dtype": "string", "shape": [], "choices": ["A", "B"]},
+            {"kind": "literal", "values": ["A", "B"]},
+        ),
+        # The current shape isn't a fixed one.
+        (
+            {"dtype": "array", "shape": [512, 256], "dtype_numpy": "<f8"},
+            {"kind": "array", "items": {"kind": "number"}, "dimensions": 2},
+        ),
+        (
+            {"dtype": "array", "shape": [8]},
+            {"kind": "array", "items": {"kind": "any"}, "dimensions": 1},
+        ),
+        ({"dtype": "array", "shape": []}, None),
+    ],
+)
+def test_datakey_types(datakey, expected):
+    assert datakey_type({"source": "x", **datakey}) == expected
+
+
+class _Camera(ophyd.Device):
+    image = ophyd.Component(ophyd.Signal, value=np.zeros((4, 3)))
+    mode = ophyd.Component(ophyd.Signal, value="Off")
+
+
+def test_ophyd_signals_take_their_type_from_their_datakey():
+    devices = device_registry({"cam": _Camera(name="cam")})["devices"]
+    children = devices["cam"]["children"]
+    movable = "bluesky.protocols.Movable"
+    assert children["image"]["type_arguments"][movable] == [
+        {"kind": "array", "items": {"kind": "any"}, "dimensions": 2}
+    ]
+    assert children["mode"]["type_arguments"][movable] == [{"kind": "string"}]
+    assert "type_arguments" not in devices["cam"]
+    assert (
+        device_registry({"cam": _Camera(name="cam")}, describe=False)["devices"]["cam"][
+            "children"
+        ]["mode"].get("type_arguments")
+        is None
+    )
