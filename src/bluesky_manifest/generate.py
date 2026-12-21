@@ -22,7 +22,7 @@ import pydoc
 import re
 import types
 import typing
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -96,6 +96,27 @@ class Doc:
     """
 
     documentation: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Label:
+    """``Annotated`` metadata giving forms a label, as ``ui.label``.
+
+    For a parameter, record field or cycler item, e.g.
+    ``Annotated[float, Label("Exposure time")]``. Only shown to people: a
+    parameter's or field's name, which calls use, stays its Python name.
+
+    Raises
+    ------
+    TypeError
+        If the label isn't a non-empty string.
+    """
+
+    label: str
+
+    def __post_init__(self):
+        if not isinstance(self.label, str) or not self.label.strip():
+            raise TypeError("Label takes a non-empty string")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -228,45 +249,28 @@ class Cycler:
 
         def scan(*args: Annotated[Movable | float, Cycler(Movable, float, float)])
 
-    Each item is a type hint, so ``Annotated`` units and bounds work. Every
-    item must fit the parameter's own hint. ``names`` names each item, for
-    form labels and messages, e.g. ``Cycler(Movable, float, float,
-    names=("motor", "start", "stop"))``. ``min_groups`` and ``max_groups``
-    bound the number of groups. Only for a ``*args`` parameter.
+    Each item is a type hint, so ``Annotated`` units, bounds, ``Doc``
+    descriptions and ``Label`` labels work, e.g.
+    ``Cycler(Annotated[Movable, Label("Motor")], Annotated[float, Label("Start")])``.
+    Every item must fit the parameter's own hint. ``min_groups`` and
+    ``max_groups`` bound the number of groups. Only for a ``*args`` parameter.
 
     Raises
     ------
     TypeError
-        If there are no items, the names aren't one distinct identifier per
-        item, or the group bounds are inconsistent.
+        If there are no items or the group bounds are inconsistent.
     """
 
     items: tuple[Any, ...]
-    names: tuple[str, ...] | None
     min_groups: int
     max_groups: int | None
 
-    def __init__(
-        self,
-        *items: Any,
-        names: Sequence[str] | None = None,
-        min_groups: int = 1,
-        max_groups: int | None = None,
-    ):
+    def __init__(self, *items: Any, min_groups: int = 1, max_groups: int | None = None):
         if not items:
             raise TypeError("Cycler takes the type of each item in a group")
-        if names is not None:
-            names = tuple(names)
-            if (
-                len(names) != len(items)
-                or len(set(names)) != len(names)
-                or not all(isinstance(n, str) and n.isidentifier() for n in names)
-            ):
-                raise TypeError("Cycler names must be one distinct identifier per item")
         if min_groups < 0 or (max_groups is not None and max_groups < min_groups):
             raise TypeError("Cycler needs 0 <= min_groups <= max_groups")
         object.__setattr__(self, "items", items)
-        object.__setattr__(self, "names", names)
         object.__setattr__(self, "min_groups", min_groups)
         object.__setattr__(self, "max_groups", max_groups)
 
@@ -275,9 +279,12 @@ class Cycler:
 _MOVER = Annotated[Movable, WithSignals()]
 T = typing.TypeVar("T")
 _T: Any = T  # a TypeVar used as a value, in Cycler
-_FLOAT_RANGE = Cycler(_MOVER, float, float, names=("motor", "start", "stop"))
-_POSITIONS = Cycler(_MOVER, list[float], names=("motor", "positions"))
-_GRID = Cycler(_MOVER, float, float, int, names=("motor", "start", "stop", "num"))
+_MOTOR = Annotated[_MOVER, Label("Motor")]
+_START = Annotated[float, Label("Start")]
+_STOP = Annotated[float, Label("Stop")]
+_FLOAT_RANGE = Cycler(_MOTOR, _START, _STOP)
+_POSITIONS = Cycler(_MOTOR, Annotated[list[float], Label("Positions")])
+_GRID = Cycler(_MOTOR, _START, _STOP, Annotated[int, Label("Num")])
 #: Cyclers of bluesky's own plans, whose ``*args`` are annotated only as
 #: ``Movable | Any``. Grid scans take the current form, motor, start, stop, num,
 #: with snaking set by ``snake_axes``; the older form with a snake bool after
@@ -285,9 +292,12 @@ _GRID = Cycler(_MOVER, float, float, int, names=("motor", "start", "stop", "num"
 KNOWN_CYCLERS: dict[str, Cycler] = {
     # mv's values are whatever each device's set() takes.
     "bluesky.plan_stubs.mv": Cycler(
-        Annotated[Movable[_T], WithSignals()], _T, names=("device", "value")
+        Annotated[Movable[_T], WithSignals(), Label("Device")],
+        Annotated[_T, Label("Value")],
     ),
-    "bluesky.plan_stubs.mvr": Cycler(_MOVER, float, names=("device", "delta")),
+    "bluesky.plan_stubs.mvr": Cycler(
+        Annotated[_MOVER, Label("Device")], Annotated[float, Label("Delta")]
+    ),
     "bluesky.plans.scan": _FLOAT_RANGE,
     "bluesky.plans.rel_scan": _FLOAT_RANGE,
     "bluesky.plans.inner_product_scan": _FLOAT_RANGE,
@@ -414,7 +424,7 @@ def _subtype_mismatch(source: dict[str, Any], target: dict[str, Any]) -> str | N
         if len(source["items"]) != len(target["items"]):
             return f"its groups have {len(source['items'])} items"
         for a, b in zip(source["items"], target["items"], strict=True):
-            if (reason := _subtype_mismatch(a, b)) is not None:
+            if (reason := _subtype_mismatch(a["type"], b["type"])) is not None:
                 return f"a group item may not fit: {reason}"
         return None
     if s == t == "record":
@@ -873,7 +883,11 @@ def _cycler(hint_expr: dict[str, Any], cycler: Cycler) -> dict[str, Any]:
                 continue  # solved when a plan is called
             if (reason := hint_mismatch(item, hint_expr)) is not None:
                 raise TypeError(f"Cycler item {item!r} doesn't fit the hint: {reason}")
-        items = [type_expr(i) for i in cycler.items]
+        items = []
+        for hint in cycler.items:
+            item: dict[str, Any] = {"type": type_expr(hint)}
+            _add_doc_and_label(item, hint)
+            items.append(item)
     finally:
         _IN_CYCLER.reset(token)
     expr: dict[str, Any] = {
@@ -881,8 +895,6 @@ def _cycler(hint_expr: dict[str, Any], cycler: Cycler) -> dict[str, Any]:
         "items": items,
         "min_groups": cycler.min_groups,
     }
-    if cycler.names is not None:
-        expr["names"] = list(cycler.names)
     if cycler.max_groups is not None:
         expr["max_groups"] = cycler.max_groups
     return expr
@@ -957,6 +969,8 @@ def _record(cls: type, records: set[type]) -> dict[str, Any]:
         )
         if description:
             entry["description"] = description
+        if label := _annotated_label(hints.get(f.name)):
+            entry["ui"] = {"label": label}
         fields.append(entry)
     expr: dict[str, Any] = {"kind": "record", "name": name, "fields": fields}
     summary = _summary(cls.__doc__ if "__doc__" in vars(cls) else None)
@@ -989,8 +1003,10 @@ def _gui_buildable(expr: dict[str, Any]) -> bool:
         return any(_gui_buildable(o) for o in expr["options"])
     if kind in ("sequence", "array"):
         return _gui_buildable(expr["items"])
-    if kind in ("tuple", "cycler"):
+    if kind == "tuple":
         return all(_gui_buildable(i) for i in expr["items"])
+    if kind == "cycler":
+        return all(_gui_buildable(i["type"]) for i in expr["items"])
     if kind == "mapping":
         return _gui_buildable(expr["values"])
     if kind == "record":
@@ -1146,6 +1162,8 @@ def _describe_plan(
                 pass
         if description := _annotated_doc(hint) or descriptions.get(p.name):
             entry["description"] = description
+        if label := _annotated_label(hint):
+            entry["ui"] = {"label": label}
         parameters.append(entry)
     plan: dict[str, Any] = {"name": name}
     module = getattr(base, "__module__", None)
@@ -1167,7 +1185,7 @@ def _has_cycler(hint: Any) -> bool:
 
 def _check_cyclers(plan: str, p: inspect.Parameter, expr: dict[str, Any]):
     """Raise TypeError unless a ``cycler`` type is a ``*args`` parameter's own."""
-    nested = expr.get("items") if expr["kind"] == "cycler" else [expr]
+    nested = [i["type"] for i in expr["items"]] if expr["kind"] == "cycler" else [expr]
     if expr["kind"] == "cycler" and p.kind is not p.VAR_POSITIONAL:
         raise TypeError(f"{plan}: Cycler is only for *args, not {p.name!r}")
     if any(_contains_cycler(e) for e in nested or []):
@@ -1566,6 +1584,29 @@ def _json_safe(obj: Any) -> Any:
 
 
 # -- Shared -------------------------------------------------------------------
+
+
+def _add_doc_and_label(entry: dict[str, Any], hint: Any):
+    """Add ``hint``'s ``Doc`` description and ``Label`` to ``entry``."""
+    if description := _annotated_doc(hint):
+        entry["description"] = description
+    if label := _annotated_label(hint):
+        entry["ui"] = {"label": label}
+
+
+def _annotated_label(hint: Any) -> str | None:
+    """Return the text of ``Annotated[T, Label("...")]`` metadata, if any.
+
+    Looks inside unions, as :func:`_annotated_doc` does.
+    """
+    origin = typing.get_origin(hint)
+    if origin is typing.Union or origin is types.UnionType:
+        return next(filter(None, map(_annotated_label, typing.get_args(hint))), None)
+    if origin is not typing.Annotated:
+        return None
+    return next(
+        (m.label for m in typing.get_args(hint)[1:] if isinstance(m, Label)), None
+    )
 
 
 def _annotated_doc(hint: Any) -> str | None:

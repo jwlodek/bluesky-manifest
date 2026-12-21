@@ -5,11 +5,12 @@ import bluesky.plans as bp
 import jsonschema
 import pytest
 from bluesky.protocols import Movable
-from pydantic import ValidationError
 
 from bluesky_manifest import (
     Cycler,
     DeviceRegistry,
+    Doc,
+    Label,
     PlanCatalog,
     Units,
     WithSignals,
@@ -20,13 +21,15 @@ from bluesky_manifest import (
     type_mismatch,
     validate_call,
 )
-from bluesky_manifest.model import as_type
 
 
 def move(
     *pairs: Annotated[
         Movable | float,
-        Cycler(Movable, Annotated[float, Units("mm")], names=("motor", "position")),
+        Cycler(
+            Movable,
+            Annotated[float, Units("mm"), Doc("Where to move it."), Label("Position")],
+        ),
     ],
     settle: float = 0,
 ):
@@ -72,10 +75,14 @@ def test_cycler_describes_the_groups_of_args():
     assert pairs["type"] == {
         "kind": "cycler",
         "items": [
-            {"kind": "device", "protocols": ["Movable"]},
-            {"kind": "number", "units": "mm"},
+            # Unlabelled: a form labels it by its type.
+            {"type": {"kind": "device", "protocols": ["Movable"]}},
+            {
+                "type": {"kind": "number", "units": "mm"},
+                "description": "Where to move it.",
+                "ui": {"label": "Position"},
+            },
         ],
-        "names": ["motor", "position"],
         "min_groups": 1,
     }
 
@@ -84,9 +91,16 @@ def test_bluesky_plans_get_their_cyclers_without_annotations(catalog):
     def args(plan):
         return catalog[plan].parameter("args").type.to_dict()
 
-    assert [i["kind"] for i in args("scan")["items"]] == ["device", "number", "number"]
+    def kinds(plan):
+        return [i["type"]["kind"] for i in args(plan)["items"]]
+
+    def labels(plan):
+        return [i["ui"]["label"] for i in args(plan)["items"]]
+
+    assert kinds("scan") == ["device", "number", "number"]
+    assert labels("scan") == ["Motor", "Start", "Stop"]
     # mv's values are whatever each group's device's set() takes.
-    mover, value = args("mv")["items"]
+    mover, value = (i["type"] for i in args("mv")["items"])
     assert mover["arguments"] == {
         "bluesky.protocols.Movable": [{"kind": "type_variable", "name": "T"}]
     }
@@ -94,16 +108,15 @@ def test_bluesky_plans_get_their_cyclers_without_annotations(catalog):
     assert catalog["mv"].type_variables["T"].per_group
     assert catalog["mv"].gui_supported
     # bluesky moves signals too.
-    assert args("scan")["items"][0] == {
+    assert args("scan")["items"][0]["type"] == {
         "kind": "device",
         "protocols": ["Movable"],
         "signals": True,
     }
     # Grid scans in the current form; snaking is set by snake_axes.
-    kinds = [i["kind"] for i in args("grid_scan")["items"]]
-    assert kinds == ["device", "number", "number", "integer"]
-    assert args("grid_scan")["names"] == ["motor", "start", "stop", "num"]
-    assert args("mv")["names"] == ["device", "value"]
+    assert kinds("grid_scan") == ["device", "number", "number", "integer"]
+    assert labels("grid_scan") == ["Motor", "Start", "Stop", "Num"]
+    assert labels("mv") == ["Device", "Value"]
 
 
 @pytest.mark.parametrize(
@@ -112,7 +125,7 @@ def test_bluesky_plans_get_their_cyclers_without_annotations(catalog):
         ([_device("m"), 1.5], []),
         ([_device("m"), 1, _device("m"), 2], []),
         ([_device("m")], ["pairs: 1 arguments don't make whole groups of 2"]),
-        ([], ["pairs: needs at least 1 group(s) of (motor, position)"]),
+        ([], ["pairs: needs at least 1 group(s) of (device, Position)"]),
         (
             [_device("m"), 1, _device("det"), "x"],
             ["pairs[2].$device: 'det'", "pairs[3]:"],
@@ -149,8 +162,6 @@ def test_misused_cyclers_leave_the_plan_out(caplog):
         {},
         {"min_groups": -1},
         {"min_groups": 2, "max_groups": 1},
-        {"names": ("motor", "start")},
-        {"names": ("not a name",)},
     ],
 )
 def test_cycler_arguments_are_checked(kwargs):
@@ -204,8 +215,3 @@ def test_with_signals_lets_a_device_parameter_take_signals(registry):
     assert registry.find(expr["of"]) == ["m", "gain"]
     with pytest.raises(TypeError, match="WithSignals only applies"):
         type_expr(Annotated[float, WithSignals()])
-
-
-def test_a_cycler_document_names_each_item_once():
-    with pytest.raises(ValidationError, match="a distinct name per item"):
-        as_type({"kind": "cycler", "items": [{"kind": "number"}], "names": ["a", "b"]})

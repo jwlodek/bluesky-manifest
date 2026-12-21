@@ -195,19 +195,19 @@ class _Types:
         refers = any(
             isinstance(t, TypeVariableType)
             and getattr(self.variables.get(t.name), "per_group", False)
-            for item in expr.items
+            for item in expr.types
             for t, _ in walk_types(item)
         )
         given = self._given_groups()
         if not refers or given is None or not self.bindings:
-            group = tuple[tuple(self(i) for i in expr.items)]  # type: ignore[misc]
+            group = tuple[tuple(self(i) for i in expr.types)]  # type: ignore[misc]
             return Annotated[list[Annotated[group, Strict(False)]], groups]
         # Each group has its own type variables, so its own types.
         resolved = []
         for index in range(len(given)):
             self.group_index = index
             try:
-                resolved.append(tuple[tuple(self(i) for i in expr.items)])  # type: ignore[misc]
+                resolved.append(tuple[tuple(self(i) for i in expr.types)])  # type: ignore[misc]
             finally:
                 self.group_index = None
         whole = tuple[tuple(Annotated[g, Strict(False)] for g in resolved)]  # type: ignore[misc]
@@ -700,7 +700,7 @@ class _Uses:
         elif isinstance(expr, CyclerType) and isinstance(value, list):
             for index, values in enumerate(value):
                 if isinstance(values, list | tuple):
-                    for item_expr, item in zip(expr.items, values, strict=False):
+                    for item_expr, item in zip(expr.types, values, strict=False):
                         self.visit(item_expr, item, parameter, index)
         # Which option of a union a value is for isn't known: it binds nothing.
 
@@ -850,7 +850,10 @@ def _group_errors(param: Parameter, count: int) -> list[str]:
     expr = param.type
     assert isinstance(expr, CyclerType)
     size, count = len(expr.items), max(count, 0)
-    pattern = ", ".join(expr.names or [_kind_label(i) for i in expr.items])
+    pattern = ", ".join(
+        item.ui.label if item.ui and item.ui.label else _kind_label(item.type)
+        for item in expr.items
+    )
     if count % size:
         return [
             f"{param.name}: {count} arguments don't make whole groups of "

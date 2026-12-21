@@ -89,9 +89,28 @@
       ],
       "type": "object"
     },
+    "CyclerItem": {
+      "additionalProperties": false,
+      "description": "A position in a :class:`CyclerType`'s groups, e.g. a scan's ``start``.\n\nLike a record field, but positional and always given, so unnamed: forms\nlabel it with ``ui.label``, else its type.",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/TypeExpr"
+        },
+        "description": {
+          "type": "string"
+        },
+        "ui": {
+          "$ref": "#/$defs/UiHints"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
     "CyclerType": {
       "additionalProperties": false,
-      "description": "The ``*args`` of a plan, in repeating groups of these types.\n\nE.g. ``motor1, start1, stop1, motor2, start2, stop2`` for a ``scan``. Only\nthe type of a ``var_positional`` parameter.",
+      "description": "The ``*args`` of a plan, in repeating groups of these items.\n\nE.g. ``motor1, start1, stop1, motor2, start2, stop2`` for a ``scan``. Only\nthe type of a ``var_positional`` parameter.",
       "properties": {
         "kind": {
           "const": "cycler",
@@ -99,17 +118,9 @@
         },
         "items": {
           "items": {
-            "$ref": "#/$defs/TypeExpr"
+            "$ref": "#/$defs/CyclerItem"
           },
           "minItems": 1,
-          "type": "array"
-        },
-        "names": {
-          "description": "A name per item, e.g. motor, start, stop; for labels.",
-          "items": {
-            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
-            "type": "string"
-          },
           "type": "array"
         },
         "min_groups": {

@@ -221,13 +221,19 @@ plans:
       type:
         kind: cycler
         items:
-        - kind: device
-          protocols:
-          - Movable
-        - kind: number
-          units: mm
-          minimum: -10
-          maximum: 10
+        - type:
+            kind: device
+            protocols:
+            - Movable
+          ui:
+            label: Axis
+        - type:
+            kind: number
+            units: mm
+            minimum: -10
+            maximum: 10
+          ui:
+            label: Position
         min_groups: 1
         max_groups: 2
       required: true
@@ -242,20 +248,23 @@ plans:
       type:
         kind: cycler
         items:
-        - kind: device
-          protocols:
-          - Movable
-          arguments:
-            bluesky.protocols.Movable:
-            - kind: type_variable
-              name: T
-          signals: true
-        - kind: type_variable
-          name: T
+        - type:
+            kind: device
+            protocols:
+            - Movable
+            arguments:
+              bluesky.protocols.Movable:
+              - kind: type_variable
+                name: T
+            signals: true
+          ui:
+            label: Device
+        - type:
+            kind: type_variable
+            name: T
+          ui:
+            label: Value
         min_groups: 1
-        names:
-        - device
-        - value
       required: true
       description: device1, value1, device2, value2, ...
     - name: group
@@ -307,17 +316,22 @@ plans:
       type:
         kind: cycler
         items:
-        - kind: device
-          protocols:
-          - Movable
-          signals: true
-        - kind: number
-        - kind: number
+        - type:
+            kind: device
+            protocols:
+            - Movable
+            signals: true
+          ui:
+            label: Motor
+        - type:
+            kind: number
+          ui:
+            label: Start
+        - type:
+            kind: number
+          ui:
+            label: Stop
         min_groups: 1
-        names:
-        - motor
-        - start
-        - stop
       required: true
     - name: num
       kind: keyword_only

@@ -301,29 +301,34 @@ class RecordType(_Model):
     )
 
 
+class CyclerItem(_Model):
+    """A position in a :class:`CyclerType`'s groups, e.g. a scan's ``start``.
+
+    Like a record field, but positional and always given, so unnamed: forms
+    label it with ``ui.label``, else its type.
+    """
+
+    type: TypeExpr
+    description: str | None = None
+    ui: UiHints | None = None
+
+
 class CyclerType(_Model):
-    """The ``*args`` of a plan, in repeating groups of these types.
+    """The ``*args`` of a plan, in repeating groups of these items.
 
     E.g. ``motor1, start1, stop1, motor2, start2, stop2`` for a ``scan``. Only
     the type of a ``var_positional`` parameter.
     """
 
     kind: Literal["cycler"]
-    items: Annotated[list[TypeExpr], Field(min_length=1)]
-    names: list[Identifier] | None = Field(
-        None, description="A name per item, e.g. motor, start, stop; for labels."
-    )
+    items: Annotated[list[CyclerItem], Field(min_length=1)]
     min_groups: Annotated[int, Field(ge=0)] = 1
     max_groups: Annotated[int, Field(ge=0)] | None = None
 
-    @model_validator(mode="after")
-    def _a_name_per_item(self) -> CyclerType:
-        if self.names is not None and (
-            len(self.names) != len(self.items)
-            or len(set(self.names)) != len(self.names)
-        ):
-            raise ValueError("names must be a distinct name per item")
-        return self
+    @property
+    def types(self) -> list[TypeExpr]:
+        """Each item's type, in group order."""
+        return [item.type for item in self.items]
 
 
 class TypeVariableType(_Model):
@@ -426,8 +431,10 @@ def children(expr: TypeExpr) -> list[TypeExpr]:
         return [a for args in expr.arguments.values() for a in args]
     if isinstance(expr, SequenceType | ArrayType):
         return [expr.items]
-    if isinstance(expr, TupleType | CyclerType):
+    if isinstance(expr, TupleType):
         return list(expr.items)
+    if isinstance(expr, CyclerType):
+        return expr.types
     if isinstance(expr, MappingType):
         return [expr.values]
     if isinstance(expr, UnionType):
@@ -678,7 +685,7 @@ def _cycler_mismatch(expr: CyclerType, value: Any) -> str | None:
     if expr.max_groups is not None and groups > expr.max_groups:
         return f"{groups} groups is more than {expr.max_groups}"
     for i, item in enumerate(value):
-        if (reason := type_mismatch(expr.items[i % size], item)) is not None:
+        if (reason := type_mismatch(expr.items[i % size].type, item)) is not None:
             return reason
     return None
 

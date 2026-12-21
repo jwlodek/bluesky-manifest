@@ -116,10 +116,13 @@ devices, and `Excluding("stage.y")` rules one out by name. Device parameters
 only take devices, not bare signals, unless annotated `WithSignals()`.
 
 `*args` that come in groups, like bluesky's `motor, start, stop, ...`, are
-described with `Cycler`: `*args: Annotated[Movable | float, Cycler(Movable,
-float, float, names=("motor", "start", "stop"))]`, where `names` (optional)
-labels each item. bluesky's own `scan`, `mv`, `list_scan` and friends get
-theirs automatically, with names.
+described with `Cycler`: `*args: Annotated[Movable | float,
+Cycler(Annotated[Movable, Label("Motor")], Annotated[float, Label("Start")],
+Annotated[float, Label("Stop")])]`. Items are positional, so unnamed: `Label`
+and `Doc` on an item give its display label and description, and a client can
+label an unlabelled item by its type. `Label` works on parameters and record
+fields too, as `ui.label`. bluesky's own `scan`, `mv`, `list_scan` and friends
+get their cyclers automatically, with labels.
 
 TypeVars share a type between parameters. In `def set_value[T](dev: Movable[T],
 value: T)`, or `Cycler(Movable[T], T)` (as bluesky's `mv` gets), `value` is

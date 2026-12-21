@@ -20,7 +20,7 @@ from annotated_types import Ge, Gt, Le, Len, MaxLen, MinLen
 from bluesky.protocols import Movable, Readable
 from ophyd_async.sim import SimPointDetector, SimStage
 
-from bluesky_manifest import Cycler, Doc, Units
+from bluesky_manifest import Cycler, Doc, Label, Units
 
 
 class ShutterMode(enum.Enum):
@@ -185,7 +185,11 @@ def set_exposure(
 def move_stage(
     *moves: Annotated[
         Movable | float,
-        Cycler(Movable, Annotated[float, Units("mm"), Ge(-10), Le(10)], max_groups=2),
+        Cycler(
+            Annotated[Movable, Label("Axis")],
+            Annotated[float, Units("mm"), Ge(-10), Le(10), Label("Position")],
+            max_groups=2,
+        ),
     ],
 ):
     """Move up to two axes, each to a position within +/- 10 mm.

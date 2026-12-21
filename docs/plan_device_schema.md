@@ -66,7 +66,7 @@ Each parameter has:
 | `required`    | bool                       | True if it has no default.                                                                    |
 | `default`     | [value](#values)           | The default, if not required.                                                                 |
 | `description` | string                     | `Annotated[T, Doc("...")]`, else the plan's docstring `Parameters` section.                   |
-| `ui`          | UI hints                   | Optional.                                                                                     |
+| `ui`          | UI hints                   | Optional; `label` from `Annotated[T, Label("...")]`.                                          |
 
 See [`examples/plan_catalog.json`](examples/plan_catalog.json).
 
@@ -91,7 +91,7 @@ Every type is an object with a `kind`:
 | `union`    | `options`                                                                                        | `A \| B`                             |
 | `optional` | `of`                                                                                             | `T \| None`                          |
 | `record`   | `name`, `description`, `fields`, `inline`                                                        | a dataclass; see [Records](#records) |
-| `cycler`   | `items` (one type per position in a group), `names` (one per item), `min_groups`, `max_groups`   | `*args` in repeating groups; see [Cyclers](#cyclers) |
+| `cycler`   | `items` (one per position in a group: `type`, `description`, `ui`), `min_groups`, `max_groups`   | `*args` in repeating groups; see [Cyclers](#cyclers) |
 | `type_variable` | `name`                                                                                    | a TypeVar; see [Type variables](#type-variables) |
 | `any`      | `python` (the annotation, for display)                                                           | anything else                        |
 
@@ -151,20 +151,40 @@ def move_stage(
     *moves: Annotated[
         Movable | float,
         Cycler(
-            Movable,
-            Annotated[float, Units("mm")],
-            names=("motor", "position"),
+            Annotated[Movable, Label("Motor")],
+            Annotated[float, Units("mm"), Doc("Where to move it."), Label("Position")],
             max_groups=2,
         ),
     ],
 ): ...
 ```
 
-gives `{kind: cycler, items: [{kind: device, ...}, {kind: number, units: mm}],
-names: [motor, position], min_groups: 1, max_groups: 2}`. Each item must fit
-the parameter's own hint. `names`, optional, gives each item a distinct
-identifier, for form labels and messages (`needs at least 1 group(s) of
-(motor, position)`).
+gives
+
+```yaml
+kind: cycler
+items:
+  - {type: {kind: device, protocols: [Movable]}, ui: {label: Motor}}
+  - type: {kind: number, units: mm}
+    description: Where to move it.
+    ui: {label: Position}
+min_groups: 1
+max_groups: 2
+```
+
+Each item has its `type` and, optionally, a `description` (from `Doc`
+metadata on the item) and `ui` hints, with `label` from `Label`. Items are
+passed by position and always given, so unlike record fields they have no
+`name`, `required` or `default`. Forms and messages show an item's label, or
+else its type: `needs at least 1 group(s) of (Motor, Position)`, or
+`(device, number)` unlabelled. Each item's type must fit the parameter's own
+hint.
+
+A cycler isn't a record: a record is one `$record` object built from keyword
+arguments, may be nested anywhere, and names an importable class; a cycler's
+values are flat positional arguments, repeated per group, only in `*args`,
+with type variables that may be solved per group.
+
 With `min_groups` above 0 the parameter is `required`. A `PlanCall` still
 passes the arguments flat in `args`; `validate_call` checks they make whole
 groups and names a bad one by its position in `*args`, e.g. `moves[3]`.
@@ -173,12 +193,12 @@ can't describe repeating groups, so `call_schema` only checks that each
 argument fits some item of a group, and the fewest arguments.
 
 bluesky's own plans annotate these `*args` only as `Movable | Any`, so their
-cyclers are built in (`KNOWN_CYCLERS`), with these names: `mv` (`device`,
-`value`), `mvr` (`device`, `delta`), `scan`, `rel_scan`, `inner_product_scan`
-and `relative_inner_product_scan` (`motor`, `start`, `stop`), `grid_scan` and
-`rel_grid_scan` (`motor`, `start`, `stop`, `num`), and `list_scan`,
-`rel_list_scan`, `list_grid_scan` and `rel_list_grid_scan` (`motor`,
-`positions`, a list of numbers). Their motors accept
+cyclers are built in (`KNOWN_CYCLERS`), with these labels: `mv` (Device,
+Value), `mvr` (Device, Delta), `scan`, `rel_scan`, `inner_product_scan` and
+`relative_inner_product_scan` (Motor, Start, Stop), `grid_scan` and
+`rel_grid_scan` (Motor, Start, Stop, Num), and `list_scan`, `rel_list_scan`,
+`list_grid_scan` and `rel_list_grid_scan` (Motor, Positions, a list of
+numbers). Their motors accept
 signals too. Grid scans are described in their current form, with snaking set
 by the `snake_axes` keyword; the older form, with a snake bool after every
 motor but the first, isn't one repeating group, so `validate_call` rejects it.
@@ -306,7 +326,7 @@ from bluesky_manifest import write_catalog
 write_catalog(get_ipython().user_ns, "catalog.yml")
 ```
 
-`Units`, `Doc`, `Inline`, `Excluding`, `Including`, `Only`, `WithSignals` and
+`Units`, `Doc`, `Label`, `Inline`, `Excluding`, `Including`, `Only`, `WithSignals` and
 `Cycler` are in
 `bluesky_manifest`; the
 other constraints are
@@ -319,7 +339,8 @@ other constraints are
 | `MinLen`, `MaxLen`, `Len`                | `string`                    | `min_length`, `max_length`                         |
 | `MinLen`, `MaxLen`, `Len`                | `sequence`, `mapping`       | `min_items`, `max_items`                           |
 | `re.compile(...)`, or anything with a `pattern` string (e.g. pydantic `StringConstraints`) | `string` | `pattern` |
-| `Doc("...")`, or anything with a `documentation` string (e.g. annotated-types' `doc()`, `typing_extensions.Doc`) | parameters, record fields | `description`; takes precedence over docstrings |
+| `Doc("...")`, or anything with a `documentation` string (e.g. annotated-types' `doc()`, `typing_extensions.Doc`) | parameters, record fields, cycler items | `description`; takes precedence over docstrings |
+| `Label("...")`                           | parameters, record fields, cycler items | `ui.label`, a display name; the `name` calls use stays the Python name |
 
 Patterns are written as given. Keep to syntax that Python's `re` and
 ECMAScript (which JSON Schema uses) agree on, so every client reads them the
@@ -520,12 +541,12 @@ See [`examples/registry_delta.json`](examples/registry_delta.json).
 
 ## UI hints
 
-Any plan, parameter, field or device node may carry a `ui` object. Clients may
-ignore any of it.
+Any plan, parameter, field, cycler item or device node may carry a `ui`
+object. Clients may ignore any of it. `Label` metadata sets `label`.
 
 | Key        | Meaning                                                  |
 | ---------- | -------------------------------------------------------- |
-| `label`    | Display name, instead of one derived from `name`.        |
+| `label`    | Display name, instead of one derived from `name` (or, for a cycler item, its type). |
 | `group`    | Tab or section to put it in.                             |
 | `order`    | Sort order within its group.                             |
 | `widget`   | Preferred editor, e.g. `slider`, `spinbox`, `file`.      |

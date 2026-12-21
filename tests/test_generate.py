@@ -29,8 +29,10 @@ from bluesky_manifest import (
     SCHEMA_PATH,
     Doc,
     Excluding,
+    Label,
     Units,
     datakey_type,
+    describe_plan,
     device_registry,
     hint_mismatch,
     plan_catalog,
@@ -518,3 +520,27 @@ def test_ophyd_signals_take_their_type_from_their_datakey():
         ]["mode"].get("type_arguments")
         is None
     )
+
+
+@dataclasses.dataclass
+class _Exposure:
+    time: Annotated[float, Label("Exposure time")] = 0.1
+
+
+def _labelled(
+    gap: Annotated[float, Label("Gap width"), Units("mm")],
+    exposure: _Exposure | None = None,
+):
+    yield from bps.null()
+
+
+def test_labels_are_ui_hints_and_leave_names_alone():
+    gap, exposure = describe_plan("labelled", _labelled, {})["parameters"]
+    assert gap["name"] == "gap"
+    assert gap["ui"] == {"label": "Gap width"}
+    assert gap["type"] == {"kind": "number", "units": "mm"}
+    [time] = exposure["type"]["of"]["fields"]
+    assert time["name"] == "time"
+    assert time["ui"] == {"label": "Exposure time"}
+    with pytest.raises(TypeError, match="non-empty string"):
+        Label(" ")
