@@ -117,6 +117,10 @@ def test_bluesky_plans_get_their_cyclers_without_annotations(catalog):
     assert kinds("grid_scan") == ["device", "number", "number", "integer"]
     assert labels("grid_scan") == ["Motor", "Start", "Stop", "Num"]
     assert labels("mv") == ["Device", "Value"]
+    # num=None is only for the old form with num last in *args.
+    num = catalog["scan"].parameter("num")
+    assert num.required and not num.has_default
+    assert num.type.to_dict() == {"kind": "integer", "minimum": 1}
 
 
 @pytest.mark.parametrize(

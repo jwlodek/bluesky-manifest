@@ -336,11 +336,9 @@ plans:
     - name: num
       kind: keyword_only
       type:
-        kind: optional
-        of:
-          kind: integer
-      required: false
-      default: null
+        kind: integer
+        minimum: 1
+      required: true
       description: number of points
     - name: per_step
       kind: keyword_only

@@ -26,6 +26,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Annotated, Any
 
+import annotated_types
 import bluesky.protocols
 import docstring_parser
 import numpy as np
@@ -308,6 +309,16 @@ KNOWN_CYCLERS: dict[str, Cycler] = {
     "bluesky.plans.rel_list_scan": _POSITIONS,
     "bluesky.plans.list_grid_scan": _POSITIONS,
     "bluesky.plans.rel_list_grid_scan": _POSITIONS,
+}
+
+_NUM = Annotated[int, annotated_types.Ge(1)]
+#: Parameters of bluesky's own plans whose signatures understate them: each is
+#: required, with this hint, whatever its default. ``scan``'s ``num=None`` is
+#: only for the old form with ``num`` as the last of ``*args``, which its
+#: cycler doesn't describe.
+KNOWN_PARAMETERS: dict[str, dict[str, Any]] = {
+    "bluesky.plans.scan": {"num": _NUM},
+    "bluesky.plans.rel_scan": {"num": _NUM},
 }
 
 
@@ -1111,12 +1122,21 @@ def describe_plan(
     base, bound = _unwrap_partial(function)
     hints = _type_hints(base)
     known = KNOWN_CYCLERS.get(qualified_name(base) or "")
+    overrides = KNOWN_PARAMETERS.get(qualified_name(base) or "", {})
     descriptions = _docstring_descriptions(base, "param")
     variables = _TypeVariables()
     token = _TYPE_VARIABLES.set(variables)
     try:
         plan = _describe_plan(
-            name, function, device_paths, base, bound, hints, known, descriptions
+            name,
+            function,
+            device_paths,
+            base,
+            bound,
+            hints,
+            known,
+            overrides,
+            descriptions,
         )
         if variables.names:
             plan["type_variables"] = variables.declarations()
@@ -1133,13 +1153,14 @@ def _describe_plan(
     bound: set[str],
     hints: dict[str, Any],
     known: Cycler | None,
+    overrides: Mapping[str, Any],
     descriptions: dict[str, str],
 ) -> dict[str, Any]:
     parameters = []
     for p in inspect.signature(function).parameters.values():
         if p.name in bound:
             continue
-        hint = hints.get(p.name, p.annotation)
+        hint = overrides.get(p.name, hints.get(p.name, p.annotation))
         if known is not None and p.kind is p.VAR_POSITIONAL and not _has_cycler(hint):
             empty = hint is inspect.Parameter.empty
             hint = Annotated[Any if empty else hint, known]
@@ -1153,9 +1174,9 @@ def _describe_plan(
             # A cycler of at least one group needs some arguments.
             "required": expr.get("min_groups", 0) > 0
             if expr["kind"] == "cycler"
-            else p.default is p.empty and not variadic,
+            else p.name in overrides or (p.default is p.empty and not variadic),
         }
-        if p.default is not p.empty:
+        if p.default is not p.empty and p.name not in overrides:
             try:
                 entry["default"] = to_value(p.default, device_paths)
             except ValueError:

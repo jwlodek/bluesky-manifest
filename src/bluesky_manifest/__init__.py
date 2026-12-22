@@ -9,6 +9,7 @@ models (from which :mod:`~bluesky_manifest.schema` generates the JSON Schema),
 
 from bluesky_manifest.generate import (
     KNOWN_CYCLERS,
+    KNOWN_PARAMETERS,
     Cycler,
     Doc,
     Excluding,
@@ -79,6 +80,7 @@ __all__ = [
     "Cycler",
     "Doc",
     "KNOWN_CYCLERS",
+    "KNOWN_PARAMETERS",
     "Excluding",
     "Including",
     "Inline",

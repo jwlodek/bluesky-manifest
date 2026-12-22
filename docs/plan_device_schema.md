@@ -202,6 +202,9 @@ numbers). Their motors accept
 signals too. Grid scans are described in their current form, with snaking set
 by the `snake_axes` keyword; the older form, with a snake bool after every
 motor but the first, isn't one repeating group, so `validate_call` rejects it.
+Likewise, `scan` and `rel_scan` declare `num=None` only to allow `num` as the
+last of `*args`, so `KNOWN_PARAMETERS` makes their `num` a required integer of
+at least 1.
 `mv`'s cycler is `Cycler(Movable[T], T)`: each value is whatever its group's
 device's `set()` takes (see [Type variables](#type-variables)).
 
